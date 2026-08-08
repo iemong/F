@@ -1252,6 +1252,15 @@ final class AppModel {
         }
     }
 
+    /// JPEG書き出しの件数プレビュー。DNG＋JPGペアは1ショットとして数える
+    func jpegExportShotCount(for scope: ExportScope) -> Int {
+        Set(
+            exportURLs(for: scope).map {
+                $0.standardizedFileURL.deletingPathExtension().path
+            }
+        ).count
+    }
+
     func beginExport() {
         guard !files.isEmpty, exportProgress == nil else { return }
         isExportSheetPresented = true
@@ -1312,6 +1321,83 @@ final class AppModel {
             }
             await self?.finishExport(result, cancelled: Task.isCancelled)
         }
+    }
+
+    /// 撮って出しJPEGの書き出し。カメラが描いたJPEG（ペアJPG → DNG内の原寸埋め込みJPEG）を
+    /// 優先し、原寸ならバイト列を再エンコードせずに書き出す
+    func runJPEGExport(scope: ExportScope, settings: JPEGExportSettings) {
+        guard exportProgress == nil else { return }
+        let sources = exportURLs(for: scope)
+        guard !sources.isEmpty, let sourceRoot = currentFolder else { return }
+
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "書き出す"
+        panel.message = "JPEGの書き出し先フォルダを選択"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        let plan = JPEGExportPlanner.makePlan(
+            sources: sources,
+            sourceRoot: sourceRoot,
+            destination: destination,
+            settings: settings)
+        guard confirmJPEGExportConflicts(plan) else { return }
+
+        // レート埋め込み用。detached タスクへ値型で渡す。
+        // キーは元ファイル（出力先はフラット化時に重複しうるので使わない）
+        let ratingByShot = Dictionary(
+            plan.items.map { ($0.representativeSource, ratings[$0.representativeSource] ?? 0) },
+            uniquingKeysWith: { first, _ in first })
+
+        exportProgress = ExportProgress(completed: 0, total: plan.items.count)
+        exportTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var result = JPEGExportResult()
+            for (index, item) in plan.items.enumerated() {
+                if Task.isCancelled { break }
+                let outcome = JPEGDeliverableExporter.export(
+                    item, settings: settings,
+                    rating: max(0, ratingByShot[item.representativeSource] ?? 0))
+                result.record(outcome)
+                await self?.updateExportProgress(completed: index + 1)
+            }
+            await self?.finishJPEGExport(result, cancelled: Task.isCancelled)
+        }
+    }
+
+    private func confirmJPEGExportConflicts(_ plan: JPEGExportPlan) -> Bool {
+        guard plan.conflictCount > 0 else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "書き出し先に同名のJPEGがあります"
+        alert.informativeText =
+            "\(plan.conflictCount)件は上書きせずスキップします。"
+        alert.addButton(withTitle: "既存ファイルを残して続行")
+        alert.addButton(withTitle: "キャンセル")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func finishJPEGExport(_ result: JPEGExportResult, cancelled: Bool) {
+        exportProgress = nil
+        exportTask = nil
+        isExportSheetPresented = false
+        var parts = ["JPEG書き出し \(result.written)件"]
+        if result.lossless > 0 {
+            parts.append("うち再エンコードなし \(result.lossless)件")
+        }
+        if result.appRendered > 0 {
+            parts.append("うちFの描画 \(result.appRendered)件")
+        }
+        if result.skippedNoCameraJPEG > 0 {
+            parts.append("カメラJPEGなしでスキップ \(result.skippedNoCameraJPEG)件")
+        }
+        if result.skippedExisting > 0 {
+            parts.append("既存でスキップ \(result.skippedExisting)件")
+        }
+        if result.failed > 0 { parts.append("失敗 \(result.failed)件") }
+        statusText =
+            (cancelled ? "書き出し中断: " : "書き出し完了: ") + parts.joined(separator: " / ")
     }
 
     private func confirmExportConflicts(_ plan: ExportPlan) -> Bool {
