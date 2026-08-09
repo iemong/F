@@ -18,30 +18,38 @@ public struct DNGFile: Sendable {
     /// 撮影時の主要Exif（存在しないタグは nil）
     public let capture: CaptureMetadata
 
-    private let fileData: Data
-    private let sourceURL: URL?
+    /// パース後にファイル実体は保持しない。プレビューや raw は要求された時点で読み直す
+    private enum Storage: Sendable {
+        case file(URL)
+        case memory(Data)
+    }
 
+    private let storage: Storage
+
+    /// ファイルは mmap せず pread で必要な範囲だけ読む。
+    /// `.mappedIfSafe` は外部リムーバブルボリュームで mmap を拒否して全体読みに落ちるため、
+    /// SDカード上では24MBのDNGから79KBのプレビューを取るのに383ms/枚かかっていた
     public init(contentsOf url: URL) throws {
-        // mappedIfSafe: 20MB超のファイルを開いてもプレビュー範囲のページしか実読しない
-        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-        try self.init(data: data, sourceURL: url)
+        guard let source = ByteSource(fileAt: url) else { throw DNGError.invalidHeader }
+        defer { source.close() }
+        try self.init(source: source, storage: .file(url))
     }
 
     public init(data: Data) throws {
-        try self.init(data: data, sourceURL: nil)
+        try self.init(source: ByteSource(data: data), storage: .memory(data))
     }
 
-    private init(data: Data, sourceURL: URL?) throws {
-        self.sourceURL = sourceURL
-        let header = [UInt8](data.prefix(8))
-        guard header.count == 8 else { throw DNGError.invalidHeader }
+    private init(source: ByteSource, storage: Storage) throws {
+        self.storage = storage
+        guard source.count >= 8 else { throw DNGError.invalidHeader }
+        let header = [UInt8](try source.data(at: 0, count: 8))
         let order: ByteOrder =
             switch (header[0], header[1]) {
             case (0x49, 0x49): .little
             case (0x4D, 0x4D): .big
             default: throw DNGError.invalidHeader
             }
-        let reader = ByteReader(data: data, order: order)
+        let reader = ByteReader(source: source, order: order)
         guard try reader.u16(at: 2) == 42 else { throw DNGError.invalidHeader }
 
         let ifd0 = try IFD.parse(reader, at: Int(try reader.u32(at: 4)))
@@ -109,7 +117,6 @@ public struct DNGFile: Sendable {
         self.colorMatrix2 = matrix?.count == 9 ? matrix : nil
 
         self.capture = Self.captureMetadata(exif: exifIFD, ifd0: ifd0, reader: reader)
-        self.fileData = data
     }
 
     /// 撮影時Exifの抽出。表示用の付随情報なので、個々のタグの読み取り失敗は nil に落とす。
@@ -138,39 +145,39 @@ public struct DNGFile: Sendable {
 
     // MARK: - 抽出
 
-    /// プレビューの JPEG データを切り出す（コピー）
+    /// プレビューの JPEG データを切り出す（コピー）。
+    /// ファイル由来ならこの時点で該当範囲だけを pread する
     public func previewData(_ descriptor: PreviewDescriptor) -> Data {
-        fileData.subdata(in: descriptor.byteRange)
+        bytes(in: descriptor.byteRange) ?? Data()
     }
 
-    /// raw ストリップのデータをゼロコピーのスライスで返す。デコードは DecodeKit の責務。
-    /// mmap 由来のため実読はアクセス時のページフォールトで発生する（実測 ~400MB/s）。
-    /// スループットが必要な一括デコードには rawDataContiguous() を使うこと
+    /// raw ストリップのデータを返す。デコードは DecodeKit の責務。
+    /// 単一ストリップでなければ nil
     public func rawData() -> Data? {
         guard let raw, let range = raw.byteRanges.first, raw.byteRanges.count == 1 else {
             return nil
         }
-        return fileData[range]
+        return bytes(in: range)
     }
 
-    /// raw ストリップを pread で一括読み込みして返す。
-    /// mmap のページフォールト経由よりだいぶ速い（SSDのフルバンド幅、26MBで4〜8ms）
+    /// raw ストリップを一括読み込みして返す。`rawData()` と同じ内容を返す
+    /// （かつては mmap のページフォールト経由と pread を区別していたが、
+    /// 読み出しが pread に一本化されたので差はない）
     public func rawDataContiguous() -> Data? {
-        guard let raw, let range = raw.byteRanges.first, raw.byteRanges.count == 1 else {
-            return nil
+        rawData()
+    }
+
+    /// 指定範囲の実体を読む。ファイル由来なら pread、メモリ由来なら切り出し
+    private func bytes(in range: Range<Int>) -> Data? {
+        switch storage {
+        case .memory(let data):
+            guard range.lowerBound >= 0, range.upperBound <= data.count else { return nil }
+            return data.subdata(in: range)
+        case .file(let url):
+            guard let source = ByteSource(fileAt: url) else { return nil }
+            defer { source.close() }
+            return try? source.data(at: range.lowerBound, count: range.count)
         }
-        if let sourceURL,
-            let handle = try? FileHandle(forReadingFrom: sourceURL)
-        {
-            defer { try? handle.close() }
-            if (try? handle.seek(toOffset: UInt64(range.lowerBound))) != nil,
-                let data = try? handle.read(upToCount: range.count),
-                data.count == range.count
-            {
-                return data
-            }
-        }
-        return fileData.subdata(in: range)
     }
 
     public var largestPreview: PreviewDescriptor? { previews.first }
@@ -292,7 +299,7 @@ public struct DNGFile: Sendable {
 
         guard
             let inner = try? IFD.parse(
-                ByteReader(data: reader.data, order: innerReader.order),
+                ByteReader(source: reader.source, order: innerReader.order),
                 at: base + 8, hasNextOffset: false),
             let previewEntry = inner[TIFFTag.leicaPreview],
             previewEntry.type == 7, previewEntry.count > 4

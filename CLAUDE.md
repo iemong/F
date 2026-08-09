@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **F** — Leica M (Typ 262) / Q3 の DNG に特化した macOS 向け爆速セレクトビューワー。
 RAW現像はせず、大量の撮影データから残す1枚を選び、結果をXMPサイドカーで
 Lightroom / Capture One に引き継ぐためのツール。仕様の非ゴール: RAW現像・
-Windows/Linux対応・M262/Q3以外の機種最適化はやらない。
+Windows/Linux対応・M262/Q3以外の機種最適化・クラウドサービス連携はやらない。
 
 ## ビルド・テスト・実行
 
@@ -43,7 +43,12 @@ executableTarget を `swift build`）、xcodebuild を経由せず Swift 6 stric
 
 - **DNGKit** (Foundationのみ): DNGコンテナのパース。両エンディアン対応のIFD走査、
   埋め込みJPEG抽出、raw(LJ92)の所在情報。**UIKit/AppKit禁止**。書き込みAPIを持たず、
-  `Data(contentsOf:options:.mappedIfSafe)` で開く読み取り専用設計
+  `ByteSource` が pread で必要な範囲だけ読む読み取り専用設計（パース後にファイル実体を保持しない）。
+  **mmap に戻さないこと**: `Data(contentsOf:options:.mappedIfSafe)` は外部リムーバブル
+  ボリュームで mmap を拒否して全体読みにフォールバックするため、SDカード上では79KBの
+  プレビューのために24MBのDNGを丸ごと読んでいた（実測383ms/枚 → pread 1.2ms/枚）。
+  内蔵SSDでは mmap が効くのでローカルのベンチでは再現しない。`.alwaysMapped` なら
+  1行で直るがカードを抜かれた瞬間に SIGBUS になる
 - **DecodeKit** (DNGKitに依存): Bayer→表示画像。LJ92(SOF3 lossless JPEG)デコーダ、
   ハーフサイズ縮約(2x2→1px)、フルデモザイク(bilinear)。色処理は `ColorPipeline` で共有
 - **CacheKit** (単独): actor `LRUByteCache` — バイトコスト上限LRU + 先読み + インフライト合流
@@ -76,6 +81,11 @@ app が全部をオーケストレーションする（`AppModel` が中心）�
 - **元のDNGには絶対に書き込まない**。レート/ラベル/タグは全て `<basename>.xmp` サイドカーに書く。
   既存XMPは該当タグだけをピンポイント更新し、現像設定など他の内容は1バイトも触らない
   （解釈不能なファイルは上書き拒否）。書き込みは `.atomic`
+- **写真データはローカルで完結させる**。Fは写真そのものを外部へ送らない。
+  クラウド連携（Google Photos等）はアカウント接続・OAuth同意・サービス側の仕様変更を
+  抱え込む上に、「元データに一切書き込まない」で担保している信頼と噛み合わない。
+  外部サービスへ渡したい場合は `NSWorkspace` でFinder/ブラウザに引き渡すところまでで止め、
+  アプリ自身は通信しない。Sparkleの更新チェックはアプリ自身の保守であり、この線の外側
 - **Swift 6 strict concurrency**。Sendable警告は握りつぶさず設計で解決する。
   不変利用の MTLTexture/CGImage は生成後不変の契約下で `@unchecked Sendable`
 - 性能は計測で判定する（推測で最適化しない）。os_signpost は subsystem `F.App` / `F.DecodeKit`。

@@ -56,6 +56,8 @@ struct GridView: View {
                             let stack = model.stack(for: url)
                             ThumbnailCell(
                                 url: url,
+                                maxPixelSize: ThumbnailProvider.pixelSize(
+                                    forCellSize: model.gridCellSize),
                                 isSelected: url == model.currentURL
                                     || model.gridSelection.contains(url),
                                 isPrimary: url == model.currentURL,
@@ -90,12 +92,22 @@ struct GridView: View {
                     }
                     .padding(8)
                 }
-                .onChange(of: model.currentIndex) { _, newIndex in
-                    guard model.visibleFiles.indices.contains(newIndex) else { return }
-                    let selected = model.visibleFiles[newIndex]
-                    proxy.scrollTo(
-                        model.gridVisibleFiles.contains(selected)
-                            ? selected : model.stack(for: selected)?.representative)
+                .onScrollPhaseChange { _, phase in
+                    // 解析はここを見て足を止める（AppModel.isScrollingGrid）
+                    model.isScrollingGrid = phase != .idle
+                }
+                .onAppear {
+                    // 詳細表示に移ると FApp の switch で GridView ごと破棄されるため、
+                    // 戻ってきたときは ScrollView が作り直されて先頭に落ちる。
+                    // 選択中の写真まで引き戻す（レイアウト確定後でないと効かない）
+                    guard let target = scrollTarget else { return }
+                    Task { @MainActor in
+                        proxy.scrollTo(target, anchor: .center)
+                    }
+                }
+                .onChange(of: model.currentIndex) { _, _ in
+                    guard let target = scrollTarget else { return }
+                    proxy.scrollTo(target)
                 }
             }
             .onAppear { model.gridColumns = columns }
@@ -117,6 +129,15 @@ struct GridView: View {
         .background(Color.black)
     }
 
+    /// いま選択している写真に対応するグリッド上のセル。
+    /// スタックが畳まれている場合は代表セルへ寄せる
+    private var scrollTarget: URL? {
+        guard model.visibleFiles.indices.contains(model.currentIndex) else { return nil }
+        let selected = model.visibleFiles[model.currentIndex]
+        if model.gridVisibleFiles.contains(selected) { return selected }
+        return model.stack(for: selected)?.representative
+    }
+
     /// 写真.app風のサムネイルサイズコントロール（右下フローティング）
     private var sizeControl: some View {
         HStack(spacing: 8) {
@@ -134,6 +155,8 @@ struct GridView: View {
         .padding(.vertical, 8)
         .glassPanel(cornerRadius: 999)
         .padding(12)
+        // 直下のショートカットバーと詰まって見えるぶんだけ浮かせる
+        .padding(.bottom, model.showShortcutBar ? 14 : 4)
         .help("サムネイルの大きさ (⌘+ / ⌘−)")
     }
 
@@ -144,6 +167,8 @@ struct GridView: View {
 
 struct ThumbnailCell: View {
     let url: URL
+    /// セル寸法に見合う生成解像度。小さいセルで480pxを作ると面積で4倍の無駄になる
+    let maxPixelSize: Int
     let isSelected: Bool
     let isPrimary: Bool
     let rating: Int
@@ -234,8 +259,8 @@ struct ThumbnailCell: View {
                     .padding(6)
             }
         }
-        .task(id: url) {
-            thumbnail = await provider.image(for: url)
+        .task(id: ThumbnailRequest(url: url, maxPixelSize: maxPixelSize)) {
+            thumbnail = await provider.image(for: url, maxPixelSize: maxPixelSize)
         }
     }
 }
