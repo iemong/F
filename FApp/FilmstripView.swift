@@ -101,7 +101,8 @@ struct FilmstripCell: View {
                 .stroke(isCurrent ? Color.accentColor : .clear, lineWidth: 2)
         )
         .task(id: url) {
-            thumbnail = await provider.image(for: url)
+            thumbnail = await provider.image(
+                for: url, maxPixelSize: ThumbnailProvider.minimumPixelSize)
         }
     }
 }

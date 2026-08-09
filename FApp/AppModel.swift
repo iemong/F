@@ -91,6 +91,11 @@ final class AppModel {
             UserDefaults.standard.set(showShortcutBar, forKey: "showShortcutBar")
         }
     }
+    /// グリッドをスクロール中か。選別アシストの解析はこの間だけ足を止め、
+    /// サムネ生成のスロットとストレージ帯域を表示中のセルに明け渡す
+    /// （優先度を下げるだけでは、遅いSDカードのI/O帯域までは譲れないため）。
+    /// 表示には影響しないので観測対象から外す
+    @ObservationIgnored var isScrollingGrid = false
     /// レート・除外・カラーラベル変更後に次の写真へ進む（既定は無効）
     var autoAdvanceAfterRating = false {
         didSet {
@@ -641,10 +646,14 @@ final class AppModel {
         let provider = captureInfoProvider
         let thumbnails = thumbnails
         let assistCache = selectionAssistCache
-        stackAnalysisTask = Task { [weak self] in
+        // 全件を舐める背景処理なので、スクロール中のサムネ生成に譲るよう優先度を落とす
+        stackAnalysisTask = Task(priority: .background) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
             var candidates: [StackCandidate] = []
             var updates: [URL: AssistCacheEntry] = [:]
             for url in urls {
+                await Self.waitWhileScrolling(self)
                 guard !Task.isCancelled, let fingerprint = FileFingerprint.read(from: url)
                 else { return }
                 let cached = await assistCache.entry(for: url, fingerprint: fingerprint)
@@ -653,7 +662,7 @@ final class AppModel {
                     entry = cached
                 } else {
                     let info = await provider.info(for: url)
-                    let thumbnail = await thumbnails.image(for: url)
+                    let thumbnail = await thumbnails.analysisImage(for: url)
                     entry = AssistCacheEntry(
                         fingerprint: fingerprint,
                         capturedAt: ExifDateParser.parse(info?.capture.dateTimeOriginal)?
@@ -676,6 +685,14 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             let stacks = PhotoStackAnalyzer.makeStacks(candidates: candidates)
             self?.applyPhotoStacks(stacks, generation: requestedGeneration)
+        }
+    }
+
+    /// グリッドがスクロールしている間は解析を進めない。
+    /// 表示中のセルのサムネ生成とストレージ帯域を奪わないための足止め
+    nonisolated private static func waitWhileScrolling(_ model: AppModel?) async {
+        while await model?.isScrollingGrid == true, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(120))
         }
     }
 
@@ -705,6 +722,7 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             var updates: [URL: AssistCacheEntry] = [:]
             for url in urls {
+                await Self.waitWhileScrolling(self)
                 guard !Task.isCancelled, let fingerprint = FileFingerprint.read(from: url)
                 else { return }
                 let cached = await assistCache.entry(for: url, fingerprint: fingerprint)
@@ -714,7 +732,7 @@ final class AppModel {
                     continue
                 }
 
-                guard let thumbnail = await thumbnails.image(for: url) else { continue }
+                guard let thumbnail = await thumbnails.analysisImage(for: url) else { continue }
                 let metrics = await Task.detached(priority: .background) {
                     ThumbnailAnalysis.qualityMetrics(of: thumbnail.cgImage)
                 }.value

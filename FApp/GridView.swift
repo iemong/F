@@ -56,6 +56,8 @@ struct GridView: View {
                             let stack = model.stack(for: url)
                             ThumbnailCell(
                                 url: url,
+                                maxPixelSize: ThumbnailProvider.pixelSize(
+                                    forCellSize: model.gridCellSize),
                                 isSelected: url == model.currentURL
                                     || model.gridSelection.contains(url),
                                 isPrimary: url == model.currentURL,
@@ -89,6 +91,10 @@ struct GridView: View {
                         }
                     }
                     .padding(8)
+                }
+                .onScrollPhaseChange { _, phase in
+                    // 解析はここを見て足を止める（AppModel.isScrollingGrid）
+                    model.isScrollingGrid = phase != .idle
                 }
                 .onChange(of: model.currentIndex) { _, newIndex in
                     guard model.visibleFiles.indices.contains(newIndex) else { return }
@@ -144,6 +150,8 @@ struct GridView: View {
 
 struct ThumbnailCell: View {
     let url: URL
+    /// セル寸法に見合う生成解像度。小さいセルで480pxを作ると面積で4倍の無駄になる
+    let maxPixelSize: Int
     let isSelected: Bool
     let isPrimary: Bool
     let rating: Int
@@ -234,8 +242,8 @@ struct ThumbnailCell: View {
                     .padding(6)
             }
         }
-        .task(id: url) {
-            thumbnail = await provider.image(for: url)
+        .task(id: ThumbnailRequest(url: url, maxPixelSize: maxPixelSize)) {
+            thumbnail = await provider.image(for: url, maxPixelSize: maxPixelSize)
         }
     }
 }
