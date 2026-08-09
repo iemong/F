@@ -43,7 +43,12 @@ executableTarget を `swift build`）、xcodebuild を経由せず Swift 6 stric
 
 - **DNGKit** (Foundationのみ): DNGコンテナのパース。両エンディアン対応のIFD走査、
   埋め込みJPEG抽出、raw(LJ92)の所在情報。**UIKit/AppKit禁止**。書き込みAPIを持たず、
-  `Data(contentsOf:options:.mappedIfSafe)` で開く読み取り専用設計
+  `ByteSource` が pread で必要な範囲だけ読む読み取り専用設計（パース後にファイル実体を保持しない）。
+  **mmap に戻さないこと**: `Data(contentsOf:options:.mappedIfSafe)` は外部リムーバブル
+  ボリュームで mmap を拒否して全体読みにフォールバックするため、SDカード上では79KBの
+  プレビューのために24MBのDNGを丸ごと読んでいた（実測383ms/枚 → pread 1.2ms/枚）。
+  内蔵SSDでは mmap が効くのでローカルのベンチでは再現しない。`.alwaysMapped` なら
+  1行で直るがカードを抜かれた瞬間に SIGBUS になる
 - **DecodeKit** (DNGKitに依存): Bayer→表示画像。LJ92(SOF3 lossless JPEG)デコーダ、
   ハーフサイズ縮約(2x2→1px)、フルデモザイク(bilinear)。色処理は `ColorPipeline` で共有
 - **CacheKit** (単独): actor `LRUByteCache` — バイトコスト上限LRU + 先読み + インフライト合流
