@@ -155,6 +155,8 @@ struct GridView: View {
         .padding(.vertical, 8)
         .glassPanel(cornerRadius: 999)
         .padding(12)
+        // 直下のショートカットバーと詰まって見えるぶんだけ浮かせる
+        .padding(.bottom, model.showShortcutBar ? 14 : 4)
         .help("サムネイルの大きさ (⌘+ / ⌘−)")
     }
 
