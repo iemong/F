@@ -27,7 +27,7 @@ jobs:
     name: DMGビルドとRelease作成
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: バージョン抽出
         id: version
@@ -241,7 +241,7 @@ jobs:
           cat appcast.xml
 
       - name: Release作成 + DMG添付
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             F-*.dmg
