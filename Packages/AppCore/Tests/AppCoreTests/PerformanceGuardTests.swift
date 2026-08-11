@@ -10,16 +10,21 @@ import Testing
 /// selectionProgress をショットごとの全走査（O(n^2)）で書いてしまい、
 /// 1000件規模のカードで矢印キーが1秒かかる回帰を出したことがある。
 ///
-/// CIマシンの速度に依存しないよう、**絶対時間ではなく n と 2n の伸び方**で判定する。
-/// 線形なら約2倍、二乗なら約4倍になる。
+/// ## 判定方法について
+///
+/// 当初は「n と 2n の伸び方」（線形≈2倍 / 二乗≈4倍）で見ようとしたが、
+/// **共有CIでは成立しなかった**。入力を倍にすると作業セットも倍になり、
+/// キャッシュ境界を跨ぐため線形のコードでも比が 3.1〜3.4 に達して落ちた。
+/// 比は二乗の 4.0 と近すぎて、閾値を上げると検出力が無くなる。
+///
+/// そこで**絶対値で判定する**。線形なら実測 2.2ms、二乗なら 824ms と
+/// 40倍以上離れるので、CIマシンの速度差（せいぜい数倍）に埋もれない。
 @Suite("性能ガード", .serialized)
 struct PerformanceGuardTests {
-    /// 線形とみなす上限。線形≈2.0 / 二乗≈4.0 なので、間を取って余裕を持たせる
-    private let linearGrowthLimit = 3.0
-    /// 破滅的な遅さの網。実機カード（1248件）で数msの処理が対象なので極めて緩い
-    private let catastrophicLimitMS = 400.0
-
-    private let baseShots = 2000
+    /// 実機カード相当。Leica M262 のカード実測 = DNG 624 + JPG 624 = 1248件
+    private let realCardShots = 624
+    /// 大きめのフォルダ。二乗になっていれば桁で効いてくる
+    private let largeShots = 4000
 
     /// DNG+JPGペアで構成した合成ファイル一覧（実データと同じ形）
     private func makeFiles(shots: Int) -> [URL] {
@@ -33,7 +38,7 @@ struct PerformanceGuardTests {
         return files
     }
 
-    /// 半分のショットに評価を付ける（全件同じだと分岐が偏る）
+    /// 一部のショットに評価を付ける（全件同じだと分岐が偏る）
     private func makeRatings(_ files: [URL]) -> [URL: Int] {
         var ratings: [URL: Int] = [:]
         for (index, url) in files.enumerated() where index % 4 == 0 {
@@ -55,91 +60,71 @@ struct PerformanceGuardTests {
         return samples.sorted()[iterations / 2]
     }
 
-    /// n と 2n の所要時間の比を返す
-    private func growthRatio(_ measure: ([URL], [URL: Int]) -> Void) -> (
-        ratio: Double, doubledMS: Double
-    ) {
-        let small = makeFiles(shots: baseShots)
-        let large = makeFiles(shots: baseShots * 2)
-        let smallRatings = makeRatings(small)
-        let largeRatings = makeRatings(large)
-        let smallMS = medianMS { measure(small, smallRatings) }
-        let largeMS = medianMS { measure(large, largeRatings) }
-        // 小さすぎる測定値は比が不安定になるので下駄を履かせる
-        return (largeMS / max(smallMS, 0.05), largeMS)
-    }
-
     private func check(
-        _ name: String, _ measure: @escaping ([URL], [URL: Int]) -> Void
+        _ name: String, shots: Int, limitMS: Double,
+        _ measure: ([URL], [URL: Int]) -> Void
     ) {
-        let (ratio, doubledMS) = growthRatio(measure)
+        let files = makeFiles(shots: shots)
+        let ratings = makeRatings(files)
+        let elapsed = medianMS { measure(files, ratings) }
         #expect(
-            ratio < linearGrowthLimit,
+            elapsed < limitMS,
             """
-            \(name) の計算量が線形から外れている（比 \(String(format: "%.2f", ratio))倍、\
-            許容 \(linearGrowthLimit)倍未満）。
-            入力を2倍にして2倍前後で済むはずが増え方が大きい。
-            ショットごとに全ファイルを走査していないか確認すること
-            """)
-        #expect(
-            doubledMS < catastrophicLimitMS,
-            """
-            \(name) が \(String(format: "%.1f", doubledMS))ms かかっている\
-            （\(baseShots * 2)ショット）。再描画のたびに呼ばれる経路なので、
-            これは対話が目に見えて詰まる水準
+            \(name) が \(shots)ショット（\(files.count)件）で \
+            \(String(format: "%.1f", elapsed))ms（上限 \(Int(limitMS))ms）。
+            この関数は再描画のたびに呼ばれるので、対話が目に見えて詰まる。
+            ショットごとに全ファイルを走査していないか（O(n^2)になっていないか）、
+            URL.deletingPathExtension() や standardizedFileURL を
+            ループ内で呼んでいないかを確認すること
             """)
     }
 
-    // MARK: - 再描画のたびに呼ばれる経路
+    // MARK: - 実機カード規模（ここが体感に直結する）
 
-    @Test func 選別進捗は線形で済む() {
+    @Test func 選別進捗は実機カード規模で十分速い() {
         // ステータスバーの「選別済み N / M」。最も呼ばれる
-        check("selectionProgress") { files, ratings in
+        // 実測: 線形 2.2ms / 二乗にすると 824ms
+        check("selectionProgress", shots: realCardShots, limitMS: 20) { files, ratings in
             _ = LibrarySelection.selectionProgress(files, ratings: ratings)
         }
     }
 
-    @Test func 表示対象の算出は線形で済む() {
+    @Test func 表示対象の算出は実機カード規模で十分速い() {
         // グリッド・フィルムストリップ・ナビゲーションの基底
-        check("visibleFiles") { files, ratings in
+        check("visibleFiles", shots: realCardShots, limitMS: 20) { files, ratings in
             _ = LibrarySelection.visibleFiles(
                 files, filter: FilterState(minRating: 1, hideRejected: true),
                 ratings: ratings, labels: [:], keywords: [:])
         }
     }
 
-    @Test func ショット化は線形で済む() {
-        check("shotFiles") { files, _ in
+    @Test func ショット化は実機カード規模で十分速い() {
+        check("shotFiles", shots: realCardShots, limitMS: 20) { files, _ in
             _ = LibrarySelection.shotFiles(files)
         }
     }
 
-    @Test func 完了の内訳は線形で済む() {
-        check("completion") { files, ratings in
+    @Test func 完了の内訳は実機カード規模で十分速い() {
+        check("completion", shots: realCardShots, limitMS: 20) { files, ratings in
             _ = LibrarySelection.completion(files, ratings: ratings, folderName: "perf")
         }
     }
 
-    // MARK: - 実機規模での絶対値
+    // MARK: - 大きいフォルダ（二乗なら桁で外れる）
 
-    @Test func 実機カード規模で対話経路が十分速い() {
-        // 実測: Leica M262 のカード 1248件（DNG 624 + JPG 624）
-        let files = makeFiles(shots: 624)
-        let ratings = makeRatings(files)
-        let progressMS = medianMS {
+    @Test func 大きいフォルダでも線形の範囲に収まる() {
+        // 8000件。線形なら十数ms、二乗なら数千ms になる。
+        // 上限はCIマシンの速度差（数倍）を吸収できる余裕を取ってある
+        check("selectionProgress", shots: largeShots, limitMS: 200) { files, ratings in
             _ = LibrarySelection.selectionProgress(files, ratings: ratings)
         }
-        let visibleMS = medianMS {
+        check("visibleFiles", shots: largeShots, limitMS: 200) { files, ratings in
             _ = LibrarySelection.visibleFiles(
                 files, filter: FilterState(), ratings: ratings,
                 labels: [:], keywords: [:])
         }
-        // 1回のキー入力でこれらが複数回評価されるため、1桁msに収める
-        #expect(
-            progressMS < 20,
-            "selectionProgress が \(String(format: "%.1f", progressMS))ms（実機カード規模）")
-        #expect(
-            visibleMS < 20,
-            "visibleFiles が \(String(format: "%.1f", visibleMS))ms（実機カード規模）")
+        check("completion", shots: largeShots, limitMS: 200) { files, ratings in
+            _ = LibrarySelection.completion(files, ratings: ratings, folderName: "perf")
+        }
     }
 }
