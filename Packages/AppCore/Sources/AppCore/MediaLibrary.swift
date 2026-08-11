@@ -62,7 +62,7 @@ public enum LibrarySelection {
         var representatives: [String: URL] = [:]
         var order: [String] = []
         for url in files {
-            let key = url.deletingPathExtension().path
+            let key = shotKey(url)
             if let existing = representatives[key] {
                 // DNG を代表にする。JPGしか無ければ JPG が代表のまま
                 if existing.isJPEGFile, !url.isJPEGFile { representatives[key] = url }
@@ -106,15 +106,34 @@ public enum LibrarySelection {
     }
 
     /// DNG/JPGペアを同じbasenameの1ショットとして数えた選別進捗。
+    /// ステータスバーが再描画のたびに呼ぶので O(n) で済ませる。
+    /// ショットごとに pairedURLs で全走査すると 1000件規模で O(n^2) になり、
+    /// キー送りが目に見えて遅くなる
     public static func selectionProgress(
         _ files: [URL], ratings: [URL: Int]
     ) -> SelectionProgress {
-        let shots = shotFiles(files)
-        let evaluated = shots.count { representative in
-            pairedURLs(of: representative, in: files)
-                .contains { (ratings[$0] ?? 0) != 0 }
+        var evaluated = Set<String>()
+        var total = Set<String>()
+        total.reserveCapacity(files.count)
+        for url in files {
+            let key = shotKey(url)
+            total.insert(key)
+            if (ratings[url] ?? 0) != 0 { evaluated.insert(key) }
         }
-        return SelectionProgress(evaluated: evaluated, total: shots.count)
+        return SelectionProgress(evaluated: evaluated.count, total: total.count)
+    }
+
+    /// 同一ショットをまとめるキー（拡張子を除いたパス）。
+    /// URL.deletingPathExtension() は URL を作り直すので、
+    /// ホットパスでは文字列のまま切る
+    static func shotKey(_ url: URL) -> String {
+        // standardizedFileURL は正規化のたびに URL を作り直すので使わない。
+        // ここに来る URL は同じ列挙由来で表記が揃っている
+        let path = url.path
+        guard let dot = path.lastIndex(of: "."),
+            let slash = path.lastIndex(of: "/"), slash < dot
+        else { return path }
+        return String(path[path.startIndex ..< dot])
     }
 
     /// 表示条件変更後の選択位置。元ファイル、同basenameのペア、現在位置の順で維持する。

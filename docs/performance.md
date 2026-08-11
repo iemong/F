@@ -106,3 +106,54 @@ autotest（samples 21枚、v0.1.0比）。**PASS1の意味が「初回視認ま�
 - グリッドは表示セルのみ遅延サムネ生成（埋め込みプレビュー→ImageIO、LRU 320MB）。
   起動→グリッド表示開始はファイル列挙のみで、1000枚2秒要件は構造的に満たす
   （実測は21枚のみ。大量フォルダでの実測は実運用時に確認）
+
+## 対話の応答性（Phase 6 / 2026-08-11）
+
+### 回帰: selectionProgress の O(n^2) 化
+
+ショット単位モデルへの移行時に `selectionProgress` をショットごとの
+`pairedURLs` 全走査で書いてしまい、実機カード（Leica M262、DNG 624 + JPG 624 =
+1248件）で**矢印キー1回に約1秒**かかる状態になった。ステータスバーの
+「選別済み N / M」が再描画のたびに呼ぶ経路だったため直撃した。
+
+| 関数 | 修正前 | 修正後 |
+|---|---|---|
+| `selectionProgress` | **95.1ms** | **2.2ms** |
+| `completion` | 91.6ms | 2.2ms |
+| `shotFiles` | 3.7ms | 1.7ms |
+| `visibleFiles` | 3.7ms | 1.7ms |
+
+（1248件、Release、Apple Silicon）
+
+直したのは2点。
+
+1. ショットごとの全走査をやめ、1パスの辞書集計にした（O(n^2) → O(n)）
+2. `URL.deletingPathExtension()` は URL を作り直すので、キーを文字列のまま切る
+   `shotKey` にした。`standardizedFileURL` はさらに重く、経由すると 7.0ms に悪化した
+
+### カード自体は遅くない（切り分けの実測）
+
+ExFAT / USB のカード、DNG 624枚:
+
+| | 実測 |
+|---|---|
+| シーケンシャル読み | 89 MB/s |
+| 埋め込みプレビューの部分読み（366KB、末尾付近） | 4.8ms/枚 |
+| ヘッダ付近の細かい pread（4KB×8） | 1.9ms/枚 |
+| DNGパース | 7.7ms/枚 |
+| グリッドのサムネ1枚（パース+読み+ImageIO 480px） | 6.8ms/枚 |
+| 1枚表示（カメラの絵） | 8.2ms/枚 |
+| XMP復元 1248件 | 198ms |
+| ディレクトリ再帰列挙 1602件 | 1ms |
+
+**I/O はボトルネックではなかった**。「SDカードだから遅い」と決めつけず、
+経路ごとに分けて測ること。
+
+### 再発防止
+
+`Packages/AppCore/Tests/AppCoreTests/PerformanceGuardTests.swift` を CI に入れた。
+絶対時間ではなく **n と 2n の伸び方**（線形≈2倍 / 二乗≈4倍）で判定するので、
+CIマシンの速度に依存しない。実際に O(n^2) へ戻して検出できることを確認済み
+（`selectionProgress が 588.6ms（4000ショット）` / `824.2ms（実機カード規模）` で失敗）。
+
+計測手順は `.claude/skills/perf/SKILL.md`、実行は `scripts/perfcheck.sh`。
