@@ -1,3 +1,4 @@
+import CoreGraphics
 import DNGKit
 import Foundation
 import Metal
@@ -30,12 +31,22 @@ struct TextureFrame: @unchecked Sendable {
     let sceneHeight: Int
 
     var byteCost: Int { texture.width * texture.height * 4 }
+
+    /// テクスチャがシーン寸法の何倍の画素を持っているか。
+    /// 1.0 なら等倍表示で 1:1、0.5 なら 100% 表示は既に2倍拡大になっている。
+    /// これを超えて拡大するときだけフル解像度を取りに行く
+    var nativeScale: CGFloat {
+        guard sceneWidth > 0 else { return 1 }
+        return CGFloat(texture.width) / CGFloat(sceneWidth)
+    }
 }
 
-/// 表示中フレーム（UI層専用）。generation は present 計測の世代ガードに使う
+/// 表示中フレーム（UI層専用）。generation は present 計測の世代ガードに使う。
+/// url は「今表示しているのはどの写真か」の判定用（別の写真へ移るときに前のカットを残さない）
 struct PresentedFrame {
     let generation: Int
     let frame: TextureFrame
+    let url: URL
 }
 
 enum TextureFrameError: Error {

@@ -17,10 +17,13 @@ struct MetalImageView: NSViewRepresentable {
     let register: @MainActor (MetalLayerView) -> Void
     /// 比較表示でパン位置をもう一方へ同期する。
     let onPanChange: @MainActor (CGPoint) -> Void
+    /// トラックパッド操作で倍率が変わったことをモデルへ返す
+    let onZoomChange: @MainActor (ZoomMode) -> Void
 
     func makeNSView(context: Context) -> MetalLayerView {
         let view = MetalLayerView()
         view.onPanChange = onPanChange
+        view.onZoomChange = onZoomChange
         register(view)
         return view
     }
@@ -28,6 +31,7 @@ struct MetalImageView: NSViewRepresentable {
     func updateNSView(_ view: MetalLayerView, context: Context) {
         view.onPresent = onPresent
         view.onPanChange = onPanChange
+        view.onZoomChange = onZoomChange
         view.setZoomMode(zoomMode)
         view.show(presented)
     }
@@ -49,6 +53,7 @@ final class MetalLayerView: NSView {
 
     var onPresent: (@MainActor (Int, CFTimeInterval) -> Void)?
     var onPanChange: (@MainActor (CGPoint) -> Void)?
+    var onZoomChange: (@MainActor (ZoomMode) -> Void)?
 
     private var metalLayer: CAMetalLayer? { layer as? CAMetalLayer }
 
@@ -70,7 +75,95 @@ final class MetalLayerView: NSView {
         return layer
     }
 
+    /// ジェスチャは受けるが、キー入力は SwiftUI 側の onKeyPress に任せる
     override var acceptsFirstResponder: Bool { false }
+
+    // MARK: - トラックパッド
+
+    /// ピンチ。カーソル位置を固定したまま倍率を変える
+    override func magnify(with event: NSEvent) {
+        guard event.magnification != 0 else { return }
+        let current = currentScale
+        zoom(to: current * (1 + event.magnification), anchoredAt: anchorPoint(of: event))
+    }
+
+    /// 二本指スクロール。拡大中はパン、fit のときは何もしない
+    override func scrollWheel(with event: NSEvent) {
+        guard !zoomMode.isFit else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        panOffset.x += event.scrollingDeltaX * scale
+        panOffset.y -= event.scrollingDeltaY * scale
+        clampPan()
+        render()
+        onPanChange?(panOffset)
+    }
+
+    /// ダブルクリックで fit ⇔ 100% を往復（クリックした点を保ったまま）
+    override func mouseUp(with event: NSEvent) {
+        guard event.clickCount == 2 else { return }
+        let anchor = anchorPoint(of: event)
+        if zoomMode.isFit {
+            zoom(to: 1, anchoredAt: anchor)
+        } else {
+            zoomMode = .fit
+            panOffset = .zero
+            render()
+            onZoomChange?(.fit)
+        }
+    }
+
+    /// 画面中心から見たカーソル位置（デバイスpx、上が正）
+    private func anchorPoint(of event: NSEvent) -> CGPoint {
+        let local = convert(event.locationInWindow, from: nil)
+        let scale = window?.backingScaleFactor ?? 2
+        return CGPoint(
+            x: (local.x - bounds.midX) * scale,
+            y: (local.y - bounds.midY) * scale)
+    }
+
+    /// 現在の実効倍率。fit のときは画面に収まる倍率
+    private var currentScale: CGFloat {
+        zoomMode.scaleValue ?? fitScale
+    }
+
+    /// アンカー（画面上の点）に写っているシーン上の点を動かさずに倍率を変える
+    private func zoom(to requested: CGFloat, anchoredAt anchor: CGPoint) {
+        let fit = fitScale
+        guard fit > 0 else { return }
+        let before = currentScale
+        let mode = ZoomMode.clamped(requested, fitScale: fit)
+        let after = mode.scaleValue ?? fit
+        guard mode != zoomMode || after != before else { return }
+
+        if mode.isFit {
+            panOffset = .zero
+        } else {
+            // アンカーに写っているシーン座標を保つ: p = (anchor - pan) / before
+            let sceneX = (anchor.x - panOffset.x) / before
+            let sceneY = (anchor.y - panOffset.y) / before
+            panOffset.x = anchor.x - sceneX * after
+            panOffset.y = anchor.y - sceneY * after
+        }
+        zoomMode = mode
+        clampPan()
+        render()
+        onZoomChange?(mode)
+        onPanChange?(panOffset)
+    }
+
+    /// 画面に収まる倍率（シーンpx → デバイスpx）
+    private var fitScale: CGFloat {
+        guard let frame = currentFrame?.frame, let metalLayer,
+            metalLayer.drawableSize.width > 0
+        else { return 1 }
+        let swaps = frame.orientation.swapsDimensions
+        let sceneW = CGFloat(swaps ? frame.sceneHeight : frame.sceneWidth)
+        let sceneH = CGFloat(swaps ? frame.sceneWidth : frame.sceneHeight)
+        guard sceneW > 0, sceneH > 0 else { return 1 }
+        return min(
+            metalLayer.drawableSize.width / sceneW,
+            metalLayer.drawableSize.height / sceneH)
+    }
 
     func show(_ presented: PresentedFrame) {
         if renderer == nil {
@@ -92,7 +185,7 @@ final class MetalLayerView: NSView {
     }
 
     func setPanOffset(_ offset: CGPoint) {
-        guard zoomMode == .actualSize, panOffset != offset else { return }
+        guard !zoomMode.isFit, panOffset != offset else { return }
         panOffset = offset
         clampPan()
         render()
@@ -112,7 +205,7 @@ final class MetalLayerView: NSView {
 
     // 等倍時のドラッグでパン
     override func mouseDragged(with event: NSEvent) {
-        guard zoomMode == .actualSize else { return }
+        guard !zoomMode.isFit else { return }
         let scale = window?.backingScaleFactor ?? 2
         panOffset.x += event.deltaX * scale
         panOffset.y -= event.deltaY * scale // 画面下ドラッグ=コンテンツ下移動(NDCは上が正)
@@ -122,10 +215,12 @@ final class MetalLayerView: NSView {
     }
 
     private func clampPan() {
-        guard let frame = currentFrame?.frame, let metalLayer else { return }
+        guard let frame = currentFrame?.frame, let metalLayer,
+            let scale = zoomMode.scaleValue
+        else { return }
         let swaps = frame.orientation.swapsDimensions
-        let sceneW = CGFloat(swaps ? frame.sceneHeight : frame.sceneWidth)
-        let sceneH = CGFloat(swaps ? frame.sceneWidth : frame.sceneHeight)
+        let sceneW = CGFloat(swaps ? frame.sceneHeight : frame.sceneWidth) * scale
+        let sceneH = CGFloat(swaps ? frame.sceneWidth : frame.sceneHeight) * scale
         let maxX = max(0, (sceneW - metalLayer.drawableSize.width) / 2)
         let maxY = max(0, (sceneH - metalLayer.drawableSize.height) / 2)
         panOffset.x = min(max(panOffset.x, -maxX), maxX)
@@ -146,7 +241,7 @@ final class MetalLayerView: NSView {
         guard let renderer, let metalLayer, let presented = currentFrame,
             metalLayer.drawableSize.width > 0
         else { return }
-        if zoomMode == .actualSize { clampPan() }
+        if !zoomMode.isFit { clampPan() }
         if renderedGeneration == presented.generation,
             renderedSize == metalLayer.drawableSize,
             renderedZoom == zoomMode,
@@ -260,10 +355,10 @@ final class QuadRenderer {
             quadWidthPx = sceneWidth * scale
             quadHeightPx = sceneHeight * scale
             centerOffset = .zero
-        case .actualSize:
-            // 1シーンpx = 1デバイスpx
-            quadWidthPx = sceneWidth
-            quadHeightPx = sceneHeight
+        case .scale(let scale):
+            // scale = 1 なら 1シーンpx = 1デバイスpx
+            quadWidthPx = sceneWidth * scale
+            quadHeightPx = sceneHeight * scale
             centerOffset = pan
         }
 

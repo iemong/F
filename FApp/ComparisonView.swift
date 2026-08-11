@@ -15,7 +15,8 @@ struct ComparisonView: View {
                             zoomMode: model.zoomMode,
                             onPresent: { _, _ in },
                             register: { model.registerComparisonView($0, slot: slot) },
-                            onPanChange: { model.synchronizeComparisonPan($0) })
+                            onPanChange: { model.synchronizeComparisonPan($0) },
+                            onZoomChange: { model.setZoomFromGesture($0) })
                     } else {
                         ProgressView()
                             .controlSize(.large)

@@ -106,65 +106,17 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
-            switch model.viewMode {
-            case .grid:
-                if model.files.isEmpty {
-                    emptyState
-                } else {
-                    GridView(model: model)
-                }
-            case .single:
-                if let presented = model.currentFrame {
-                    MetalImageView(
-                        presented: presented,
-                        zoomMode: model.zoomMode,
-                        onPresent: { id, time in model.frameDidPresent(id: id, presentedTime: time) },
-                        register: { view in model.registerRenderView(view) },
-                        onPanChange: { _ in }
-                    )
-                    .ignoresSafeArea()
-                } else {
-                    emptyState
-                }
-            case .comparison:
-                ComparisonView(model: model)
-            }
-
+            // 写真の上に何も乗せない。フィルムストリップ・ステータス・ショートカットは
+            // 画像の外に置き、その分だけ画像の表示領域を狭める
             VStack(spacing: 0) {
-                Spacer()
-                HStack {
-                    statusBar
-                    Spacer()
-                }
-                if model.viewMode == .single, model.showFilmstrip,
-                    !model.visibleFiles.isEmpty
-                {
-                    FilmstripView(model: model)
-                }
-                if model.showShortcutBar {
-                    ShortcutBarView(
-                        mode: model.viewMode,
-                        hasFiles: !model.visibleFiles.isEmpty,
-                        hasMultipleSelection: model.gridSelection.count > 1)
-                }
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                bottomBar
             }
 
             if let completion = model.selectionCompletion {
                 CompletionPanelView(model: model, completion: completion)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
-
-            if model.showInfoPanel, let url = model.currentURL {
-                VStack {
-                    HStack {
-                        Spacer()
-                        InfoPanelView(url: url, provider: model.captureInfoProvider)
-                    }
-                    Spacer()
-                }
-                .padding(12)
             }
 
             if isShortcutOverlayPresented {
@@ -174,6 +126,7 @@ struct ContentView: View {
                 .zIndex(10)
             }
         }
+        .background(Color.black)
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -414,6 +367,79 @@ struct ContentView: View {
         .help("レート・ラベルで絞り込み")
     }
 
+    /// 画像そのもの（グリッド / 1枚表示 / 比較）。撮影情報だけは
+    /// ユーザーが I で明示的に出すものなので、画像に重ねたままにする
+    @ViewBuilder
+    private var content: some View {
+        ZStack {
+            Color.black
+
+            switch model.viewMode {
+            case .grid:
+                if model.files.isEmpty {
+                    emptyState
+                } else {
+                    GridView(model: model)
+                }
+            case .single:
+                if let presented = model.currentFrame {
+                    MetalImageView(
+                        presented: presented,
+                        zoomMode: model.zoomMode,
+                        onPresent: { id, time in model.frameDidPresent(id: id, presentedTime: time) },
+                        register: { view in model.registerRenderView(view) },
+                        onPanChange: { _ in },
+                        onZoomChange: { mode in model.setZoomFromGesture(mode) }
+                    )
+                } else if model.files.isEmpty {
+                    emptyState
+                }
+                // 写真はあるがフレーム待ち（読み込み中）のときは黒のまま。
+                // ここで空画面を出すと、差し替えのたびにフォルダ選択がちらつく
+            case .comparison:
+                ComparisonView(model: model)
+            }
+
+            if model.showInfoPanel, let url = model.currentURL {
+                VStack {
+                    HStack {
+                        Spacer()
+                        InfoPanelView(url: url, provider: model.captureInfoProvider)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+            }
+        }
+        .clipped()
+    }
+
+    /// 画像の下に置く帯。ここに置いたものは写真を一切隠さない
+    @ViewBuilder
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            if model.viewMode == .single, model.showFilmstrip,
+                !model.visibleFiles.isEmpty
+            {
+                FilmstripView(model: model)
+            }
+            HStack(spacing: 12) {
+                statusBar
+                Spacer(minLength: 12)
+                if model.showShortcutBar {
+                    ShortcutBarView(
+                        mode: model.viewMode,
+                        hasFiles: !model.visibleFiles.isEmpty,
+                        hasMultipleSelection: model.gridSelection.count > 1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+        }
+    }
+
     /// 起動直後の画面。カードが挿さっていればそれを主役にし、
     /// 「どれがまだ残っているか」に答えることを最優先にする
     private var emptyState: some View {
@@ -543,10 +569,8 @@ struct ContentView: View {
         }
         .font(.system(size: 12, weight: .medium, design: .monospaced))
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .glassPanel(cornerRadius: 10)
-        .padding(12)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

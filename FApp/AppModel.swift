@@ -7,10 +7,30 @@ import QuartzCore
 import XMPKit
 import os
 
-enum ZoomMode {
+enum ZoomMode: Equatable {
     case fit
-    /// 100%ピクセル等倍（1シーンpx = 1デバイスpx）
-    case actualSize
+    /// 倍率指定。1.0 = 100%ピクセル等倍（1シーンpx = 1デバイスpx）。
+    /// トラックパッドのピンチで連続的に変わる
+    case scale(CGFloat)
+
+    /// 100%等倍（Z キーの行き先）
+    static let actualSize = ZoomMode.scale(1)
+
+    var isFit: Bool { self == .fit }
+
+    var scaleValue: CGFloat? {
+        if case .scale(let value) = self { return value }
+        return nil
+    }
+
+    /// 拡大操作の上下限。下限は fit（画面に収まる倍率）で、それ未満へは縮めない
+    static func clamped(_ scale: CGFloat, fitScale: CGFloat) -> ZoomMode {
+        let lower = min(fitScale, 1)
+        let upper = max(fitScale, 1) * 8
+        let value = min(max(scale, lower), upper)
+        // fit とほぼ同じ倍率に戻ったら fit に吸着させる（中途半端な状態を残さない）
+        return abs(value - fitScale) < fitScale * 0.01 ? .fit : .scale(value)
+    }
 }
 
 enum ViewMode {
@@ -289,9 +309,13 @@ final class AppModel {
     }
 
     var zoomText: String {
-        guard viewMode == .single, zoomMode == .actualSize else { return "" }
-        let resolved = currentFrame?.frame.isFullResolution == true
-        return resolved ? "100%" : "100%(展開中…)"
+        guard viewMode == .single, let scale = zoomMode.scaleValue else { return "" }
+        let percent = Int((scale * 100).rounded())
+        guard let frame = currentFrame?.frame else { return "\(percent)%" }
+        // 手持ちの画素を超えて拡大している間は、より良いものを取りに行っている
+        let magnified = scale > frame.nativeScale + 0.001
+        return magnified && !frame.isFullResolution
+            ? "\(percent)%(展開中…)" : "\(percent)%"
     }
 
     var currentURL: URL? {
@@ -695,8 +719,10 @@ final class AppModel {
 
     /// 表示に使う絵の設定が変わったので、保持中のフレームを作り直す
     private func rebuildFramesForRenderingChange() {
+        // 今表示しているフレームは消さない。消すと差し替えが届くまでの数msだけ
+        // 「写真が無い」状態になり、空画面がちらつく。
+        // テクスチャは currentFrame が保持しているのでキャッシュを空にしても安全
         hotFrames.removeAll()
-        currentFrame = nil
         let cache = cache
         Task { [weak self] in
             await cache.removeAll()
@@ -706,6 +732,7 @@ final class AppModel {
 
     private func reloadAfterRenderingChange() {
         guard !files.isEmpty, viewMode != .grid else { return }
+        // 差し替えなので、前のフレームを消さずに読み直す
         loadCurrent()
     }
 
@@ -913,7 +940,7 @@ final class AppModel {
             navigationStartMedia = CACurrentMediaTime()
             navigateState = signposter.beginInterval("navigate")
             lastDecodeDuration = hot.decodeDuration
-            let presented = PresentedFrame(generation: generation, frame: hot)
+            let presented = PresentedFrame(generation: generation, frame: hot, url: url)
             currentFrame = presented
             statusText = ""
             // SwiftUIの次回更新を待たず、このランループで直接描画（次のvsyncでpresent）
@@ -925,7 +952,7 @@ final class AppModel {
                 _ = try? await cache.value(for: FrameKey(url: url, full: false)) { hot }
                 await self?.schedulePrefetch()
             }
-            if zoomMode == .actualSize {
+            if !zoomMode.isFit {
                 ensureFullResolution()
             }
             return
@@ -946,7 +973,7 @@ final class AppModel {
         let winner = comparisonURLs[0]
         comparisonURLs = [winner, visible[candidate]]
         comparisonFrames = comparisonFrames.filter { $0.key == winner }
-        loadComparisonFrames(fullResolution: zoomMode == .actualSize)
+        loadComparisonFrames(fullResolution: !zoomMode.isFit)
     }
 
     /// フィルムストリップ等からの任意位置ジャンプ。
@@ -1029,15 +1056,32 @@ final class AppModel {
     /// Z / Space: fit ⇔ 100%等倍
     func toggleZoom() {
         guard viewMode != .grid else { return }
-        zoomMode = zoomMode == .fit ? .actualSize : .fit
+        applyZoom(zoomMode.isFit ? .actualSize : .fit)
+    }
+
+    /// トラックパッドのピンチなど、ビュー側で決まった倍率を受ける。
+    /// ビューは既に自前で描画済みなので、ここではモデル状態と後続処理だけ揃える
+    func setZoomFromGesture(_ mode: ZoomMode) {
+        guard viewMode != .grid, zoomMode != mode else { return }
+        zoomMode = mode
         if viewMode == .comparison {
-            comparisonLeftView?.setZoomMode(zoomMode)
-            comparisonRightView?.setZoomMode(zoomMode)
-            if zoomMode == .actualSize { loadComparisonFrames(fullResolution: true) }
-        } else {
-            renderView?.setZoomMode(zoomMode)
+            comparisonLeftView?.setZoomMode(mode)
+            comparisonRightView?.setZoomMode(mode)
+            if !mode.isFit { loadComparisonFrames(fullResolution: true) }
         }
-        if viewMode == .single, zoomMode == .actualSize {
+        if viewMode == .single, !mode.isFit { ensureFullResolution() }
+    }
+
+    private func applyZoom(_ mode: ZoomMode) {
+        zoomMode = mode
+        if viewMode == .comparison {
+            comparisonLeftView?.setZoomMode(mode)
+            comparisonRightView?.setZoomMode(mode)
+            if !mode.isFit { loadComparisonFrames(fullResolution: true) }
+        } else {
+            renderView?.setZoomMode(mode)
+        }
+        if viewMode == .single, !mode.isFit {
             ensureFullResolution()
         }
     }
@@ -1085,7 +1129,7 @@ final class AppModel {
         comparisonURLs = [winner, visible[furthestIndex + 1]]
         comparisonFrames = comparisonFrames.filter { $0.key == winner }
         statusText = ""
-        loadComparisonFrames(fullResolution: zoomMode == .actualSize)
+        loadComparisonFrames(fullResolution: !zoomMode.isFit)
     }
 
     private func loadComparisonFrames(fullResolution: Bool) {
@@ -1120,14 +1164,18 @@ final class AppModel {
     ) {
         guard viewMode == .comparison, comparisonURLs == urls else { return }
         generation += 1
-        comparisonFrames[url] = PresentedFrame(generation: generation, frame: frame)
+        comparisonFrames[url] = PresentedFrame(generation: generation, frame: frame, url: url)
     }
 
     /// 表示中フレームがフル解像でなければ（M262のハーフサイズ）、
     /// フルデモザイクを遅延実行して差し替える
+    /// 手持ちの画素を超えて拡大しているときだけ、フル解像度を取りに行く。
+    /// カメラの絵のようにこれ以上の画素が存在しないソースでは発火しない
     private func ensureFullResolution() {
         guard let url = currentURL,
-            let presented = currentFrame, !presented.frame.isFullResolution
+            let presented = currentFrame, !presented.frame.isFullResolution,
+            let scale = zoomMode.scaleValue,
+            scale > presented.frame.nativeScale + 0.001
         else { return }
         let requested = generation
         let cache = cache
@@ -1147,9 +1195,9 @@ final class AppModel {
 
     private func swapToFullResolution(_ frame: TextureFrame, requested: Int) {
         // 差し替え前にユーザーが移動/ズーム解除していたら破棄
-        guard requested == generation, zoomMode == .actualSize else { return }
+        guard requested == generation, !zoomMode.isFit, let url = currentURL else { return }
         generation += 1
-        let presented = PresentedFrame(generation: generation, frame: frame)
+        let presented = PresentedFrame(generation: generation, frame: frame, url: url)
         currentFrame = presented
         renderView?.show(presented)
     }
@@ -1696,6 +1744,11 @@ final class AppModel {
         let visible = visibleFiles
         guard visible.indices.contains(currentIndex) else { return }
         let url = visible[currentIndex]
+        // 別の写真へ移るときに前のカットを残すと、新しいフレームが届くまでの数msだけ
+        // 「1つ前の写真」が見えてしまう。同じ写真の差し替え（ソース切替・等倍）では残す
+        if let presented = currentFrame, presented.url != url {
+            currentFrame = nil
+        }
         generation += 1
         let requested = generation
         navigationStart = ContinuousClock.now
@@ -1741,10 +1794,12 @@ final class AppModel {
     /// present は本フレームと同じ世代で行い、計測（frameDidPresent）は
     /// 「最初に何かが見えるまで」の時間を指すことになる
     private func presentProvisional(_ frame: TextureFrame, requested: Int) {
-        guard requested == generation, realFrameGeneration != requested else { return }
+        guard requested == generation, realFrameGeneration != requested,
+            let url = currentURL
+        else { return }
         provisionalGeneration = requested
         lastDecodeDuration = frame.decodeDuration
-        let presented = PresentedFrame(generation: requested, frame: frame)
+        let presented = PresentedFrame(generation: requested, frame: frame, url: url)
         currentFrame = presented
         renderView?.show(presented)
         lastWorkMS = (CACurrentMediaTime() - navigationStartMedia) * 1000
@@ -1752,7 +1807,7 @@ final class AppModel {
 
     private func finishLoad(_ result: Result<TextureFrame, any Error>, requested: Int) {
         // キー連打で古い結果が後から届いた場合は破棄
-        guard requested == generation else { return }
+        guard requested == generation, let currentURL else { return }
         switch result {
         case .success(let frame):
             realFrameGeneration = requested
@@ -1766,15 +1821,15 @@ final class AppModel {
             } else {
                 presentGeneration = requested
             }
-            let presented = PresentedFrame(generation: presentGeneration, frame: frame)
+            let presented = PresentedFrame(
+                generation: presentGeneration, frame: frame,
+                url: currentURL)
             currentFrame = presented
             statusText = ""
             renderView?.show(presented)
             lastWorkMS = (CACurrentMediaTime() - navigationStartMedia) * 1000
-            if let url = currentURL {
-                storeHotFrame(frame, for: url)
-            }
-            if zoomMode == .actualSize {
+            storeHotFrame(frame, for: currentURL)
+            if !zoomMode.isFit {
                 ensureFullResolution()
             }
         case .failure(let error):

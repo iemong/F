@@ -37,7 +37,7 @@ struct FilmstripView: View {
             }
         }
         .frame(height: 72)
-        .background(.black.opacity(0.4))
+        .background(Color.black)
     }
 }
 

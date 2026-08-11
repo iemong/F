@@ -42,7 +42,7 @@ enum ShortcutGuide {
                 ShortcutHint(key: "←→", action: "移動"),
                 ShortcutHint(key: "1–5", action: "レート"),
                 ShortcutHint(key: "X", action: "除外"),
-                ShortcutHint(key: "Z", action: "等倍"),
+                ShortcutHint(key: "Z / ピンチ", action: "拡大"),
                 ShortcutHint(key: "J", action: "JPG / DNG"),
                 ShortcutHint(key: "G", action: "グリッド"),
                 ShortcutHint(key: "U", action: "次の未評価"),
@@ -65,7 +65,10 @@ enum ShortcutGuide {
             ShortcutHint(key: "↑ ↓", action: "グリッドで行を移動"),
             ShortcutHint(key: "Return / Space", action: "選択した写真を開く"),
             ShortcutHint(key: "G / Esc", action: "グリッドに戻る"),
-            ShortcutHint(key: "Z / Space", action: "1枚表示で等倍を切替"),
+            ShortcutHint(key: "Z / Space", action: "1枚表示で100%等倍を切替"),
+            ShortcutHint(key: "ピンチ", action: "カーソル位置を軸に拡大・縮小"),
+            ShortcutHint(key: "二本指スクロール", action: "拡大中に位置を動かす"),
+            ShortcutHint(key: "ダブルクリック", action: "その点で100% ⇔ 全体表示"),
             ShortcutHint(key: "⌘ / ⇧ Click", action: "グリッドで個別 / 範囲選択"),
             ShortcutHint(key: "C", action: "選択した2枚を比較"),
             ShortcutHint(key: "A / B", action: "比較中の勝者を選択"),
@@ -111,10 +114,8 @@ struct ShortcutBarView: View {
             }
         }
         .font(.system(size: 11, design: .rounded))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity)
-        .background(.black.opacity(0.78))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("現在のショートカット")
     }
