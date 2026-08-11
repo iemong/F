@@ -106,60 +106,17 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
-            switch model.viewMode {
-            case .grid:
-                if model.files.isEmpty {
-                    emptyState
-                } else {
-                    GridView(model: model)
-                }
-            case .single:
-                if let presented = model.currentFrame {
-                    MetalImageView(
-                        presented: presented,
-                        zoomMode: model.zoomMode,
-                        onPresent: { id, time in model.frameDidPresent(id: id, presentedTime: time) },
-                        register: { view in model.registerRenderView(view) },
-                        onPanChange: { _ in }
-                    )
-                    .ignoresSafeArea()
-                } else {
-                    emptyState
-                }
-            case .comparison:
-                ComparisonView(model: model)
-            }
-
+            // 写真の上に何も乗せない。フィルムストリップ・ステータス・ショートカットは
+            // 画像の外に置き、その分だけ画像の表示領域を狭める
             VStack(spacing: 0) {
-                Spacer()
-                HStack {
-                    statusBar
-                    Spacer()
-                }
-                if model.viewMode == .single, model.showFilmstrip,
-                    !model.visibleFiles.isEmpty
-                {
-                    FilmstripView(model: model)
-                }
-                if model.showShortcutBar {
-                    ShortcutBarView(
-                        mode: model.viewMode,
-                        hasFiles: !model.visibleFiles.isEmpty,
-                        hasMultipleSelection: model.gridSelection.count > 1)
-                }
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                bottomBar
             }
 
-            if model.showInfoPanel, let url = model.currentURL {
-                VStack {
-                    HStack {
-                        Spacer()
-                        InfoPanelView(url: url, provider: model.captureInfoProvider)
-                    }
-                    Spacer()
-                }
-                .padding(12)
+            if let completion = model.selectionCompletion {
+                CompletionPanelView(model: model, completion: completion)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
 
             if isShortcutOverlayPresented {
@@ -169,6 +126,7 @@ struct ContentView: View {
                 .zIndex(10)
             }
         }
+        .background(Color.black)
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -226,6 +184,10 @@ struct ContentView: View {
         }
         .onKeyPress(keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "x"]) { press in
             model.handleRatingKey(press.characters)
+            return .handled
+        }
+        .onKeyPress(keys: ["j"]) { _ in
+            model.toggleDisplaySource()
             return .handled
         }
         .onKeyPress(keys: ["t"]) { _ in
@@ -300,20 +262,6 @@ struct ContentView: View {
                 .help("SDカード / 外部ボリュームを開く")
             }
             ToolbarItem {
-                Picker(
-                    "種別",
-                    selection: Binding(
-                        get: { model.fileTypeMode },
-                        set: { model.setFileTypeMode($0) })
-                ) {
-                    ForEach(FileTypeMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .help("表示するファイル種別（DNG / JPG / 両方）")
-            }
-            ToolbarItem {
                 filterMenu
             }
             ToolbarItem {
@@ -343,6 +291,7 @@ struct ContentView: View {
                 Text("すべて").tag(EvaluationFilter.all)
                 Text("未評価のみ").tag(EvaluationFilter.unrated)
                 Text("評価済みのみ").tag(EvaluationFilter.rated)
+                Text("除外のみ").tag(EvaluationFilter.rejected)
             }
             Divider()
             Picker(
@@ -418,27 +367,133 @@ struct ContentView: View {
         .help("レート・ラベルで絞り込み")
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "photo.stack")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
-            Button("フォルダを開く…") {
-                model.openFolder()
+    /// 画像そのもの（グリッド / 1枚表示 / 比較）。撮影情報だけは
+    /// ユーザーが I で明示的に出すものなので、画像に重ねたままにする
+    @ViewBuilder
+    private var content: some View {
+        ZStack {
+            Color.black
+
+            switch model.viewMode {
+            case .grid:
+                if model.files.isEmpty {
+                    emptyState
+                } else {
+                    GridView(model: model)
+                }
+            case .single:
+                if let presented = model.currentFrame {
+                    MetalImageView(
+                        presented: presented,
+                        zoomMode: model.zoomMode,
+                        onPresent: { id, time in model.frameDidPresent(id: id, presentedTime: time) },
+                        register: { view in model.registerRenderView(view) },
+                        onPanChange: { _ in },
+                        onZoomChange: { mode in model.setZoomFromGesture(mode) }
+                    )
+                } else if model.files.isEmpty {
+                    emptyState
+                }
+                // 写真はあるがフレーム待ち（読み込み中）のときは黒のまま。
+                // ここで空画面を出すと、差し替えのたびにフォルダ選択がちらつく
+            case .comparison:
+                ComparisonView(model: model)
             }
-            if !model.recentFolders.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(model.recentFolders, id: \.self) { url in
+
+            if model.showInfoPanel, let url = model.currentURL {
+                VStack {
+                    HStack {
+                        Spacer()
+                        InfoPanelView(url: url, provider: model.captureInfoProvider)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+            }
+        }
+        .clipped()
+    }
+
+    /// 画像の下に置く帯。ここに置いたものは写真を一切隠さない
+    @ViewBuilder
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            if model.viewMode == .single, model.showFilmstrip,
+                !model.visibleFiles.isEmpty
+            {
+                FilmstripView(model: model)
+            }
+            HStack(spacing: 12) {
+                statusBar
+                Spacer(minLength: 12)
+                if model.showShortcutBar {
+                    ShortcutBarView(
+                        mode: model.viewMode,
+                        hasFiles: !model.visibleFiles.isEmpty,
+                        hasMultipleSelection: model.gridSelection.count > 1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+        }
+    }
+
+    /// 起動直後の画面。カードが挿さっていればそれを主役にし、
+    /// 「どれがまだ残っているか」に答えることを最優先にする
+    private var emptyState: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "photo.stack")
+                .font(.system(size: 44))
+                .foregroundStyle(.secondary)
+
+            if !model.removableVolumes.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(model.removableVolumes) { volume in
                         Button {
-                            model.openFolder(at: url)
+                            model.openVolume(volume)
                         } label: {
-                            Label(url.lastPathComponent, systemImage: "clock")
+                            Label(
+                                "SDカードを開く — \(volume.name)",
+                                systemImage: "sdcard.fill")
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .controlSize(.large)
                     }
                 }
             }
+
+            Button("フォルダを開く…") { model.openFolder() }
+                .controlSize(model.removableVolumes.isEmpty ? .large : .regular)
+
+            backlogList
+        }
+        .padding(24)
+    }
+
+    /// 積み残し。フォルダ名だけでなく「残り N / M」まで出す
+    @ViewBuilder
+    private var backlogList: some View {
+        if !model.folderProgress.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("最近のフォルダ")
+                    if model.remainingShotsTotal > 0 {
+                        Text("未選別 \(model.remainingShotsTotal)枚")
+                            .foregroundStyle(.cyan)
+                    }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+                ForEach(model.orderedFolderProgress, id: \.path) { entry in
+                    BacklogRowView(entry: entry) {
+                        model.openFolder(at: entry.url)
+                    }
+                }
+            }
+            .frame(width: 340)
+            .padding(.top, 4)
         }
     }
 
@@ -480,6 +535,18 @@ struct ContentView: View {
                 Text(model.zoomText)
                     .foregroundStyle(.cyan)
             }
+            if !model.displaySourceText.isEmpty {
+                Text(model.displaySourceText)
+                    .foregroundStyle(
+                        model.displaySource == .cameraJPEG ? .white : .orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        (model.displaySource == .cameraJPEG
+                            ? Color.white.opacity(0.16) : Color.orange.opacity(0.22)),
+                        in: RoundedRectangle(cornerRadius: 4))
+                    .help("今見ている絵のソース（J で切替）")
+            }
             if model.viewMode == .single, !model.latencyText.isEmpty {
                 Text(model.latencyText)
                     .foregroundStyle(.green)
@@ -488,12 +555,56 @@ struct ContentView: View {
                 Text(model.statusText)
                     .foregroundStyle(.yellow)
             }
+            // 「手放す」の最後の一歩。書き出したらFinderへ引き渡せるようにする
+            if model.lastExportDestination != nil, model.exportProgress == nil {
+                Button {
+                    model.revealLastExportDestination()
+                } label: {
+                    Label("書き出し先を開く", systemImage: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.cyan)
+            }
         }
         .font(.system(size: 12, weight: .medium, design: .monospaced))
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .glassPanel(cornerRadius: 10)
-        .padding(12)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// 積み残し一覧の1行。「どれがまだ残っているか」を一目で返す
+struct BacklogRowView: View {
+    let entry: FolderProgress
+    let open: () -> Void
+
+    private var icon: String {
+        if entry.isComplete { return "checkmark.circle.fill" }
+        if entry.isUntouched { return "circle" }
+        return "circle.lefthalf.filled"
+    }
+
+    private var detail: String {
+        guard entry.isMeasured else { return "—" }
+        if entry.isComplete { return "選別済み \(entry.totalShots)" }
+        return "残り \(entry.remaining) / \(entry.totalShots)"
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .foregroundStyle(entry.isComplete ? Color.green : Color.cyan)
+                    .frame(width: 14)
+                Text(entry.name)
+                Spacer(minLength: 16)
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(entry.isComplete ? Color.secondary : Color.cyan)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

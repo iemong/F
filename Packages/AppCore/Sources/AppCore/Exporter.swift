@@ -2,13 +2,6 @@ import CryptoKit
 import Foundation
 import XMPKit
 
-public enum ExportScope: Hashable, Sendable {
-    case visible
-    case minRating(Int)
-    case label(String)
-    case keyword(String)
-}
-
 public struct ExportProgress: Equatable, Sendable {
     public var completed: Int
     public var total: Int

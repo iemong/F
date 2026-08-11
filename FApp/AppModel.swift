@@ -7,10 +7,30 @@ import QuartzCore
 import XMPKit
 import os
 
-enum ZoomMode {
+enum ZoomMode: Equatable {
     case fit
-    /// 100%ピクセル等倍（1シーンpx = 1デバイスpx）
-    case actualSize
+    /// 倍率指定。1.0 = 100%ピクセル等倍（1シーンpx = 1デバイスpx）。
+    /// トラックパッドのピンチで連続的に変わる
+    case scale(CGFloat)
+
+    /// 100%等倍（Z キーの行き先）
+    static let actualSize = ZoomMode.scale(1)
+
+    var isFit: Bool { self == .fit }
+
+    var scaleValue: CGFloat? {
+        if case .scale(let value) = self { return value }
+        return nil
+    }
+
+    /// 拡大操作の上下限。下限は fit（画面に収まる倍率）で、それ未満へは縮めない
+    static func clamped(_ scale: CGFloat, fitScale: CGFloat) -> ZoomMode {
+        let lower = min(fitScale, 1)
+        let upper = max(fitScale, 1) * 8
+        let value = min(max(scale, lower), upper)
+        // fit とほぼ同じ倍率に戻ったら fit に吸着させる（中途半端な状態を残さない）
+        return abs(value - fitScale) < fitScale * 0.01 ? .fit : .scale(value)
+    }
 }
 
 enum ViewMode {
@@ -39,13 +59,22 @@ enum ColorLabel {
     ]
 }
 
-extension FileTypeMode {
+/// 1枚表示で何を見ているか。同じショットを別のソースで見る（J キーで切替）
+enum DisplaySource: String, CaseIterable, Sendable {
+    /// カメラが描いた絵。ペアの .JPG があればそれ（原寸）、無ければDNG内の埋め込みプレビュー
+    case cameraJPEG
+    /// F が raw をデコードした絵。カラー・高解像度だがカメラの絵ではない
+    case decodedDNG
+
     var displayName: String {
         switch self {
-        case .dng: "DNG"
-        case .jpg: "JPG"
-        case .both: "両方"
+        case .cameraJPEG: "JPG"
+        case .decodedDNG: "DNG"
         }
+    }
+
+    var toggled: DisplaySource {
+        self == .cameraJPEG ? .decodedDNG : .cameraJPEG
     }
 }
 
@@ -116,17 +145,56 @@ final class AppModel {
             scheduleQualityAnalysis()
         }
     }
-    /// 表示するファイル種別（UserDefaultsに永続化、既定はDNGのみ）。
-    /// 変更は setFileTypeMode 経由（選択位置の引き継ぎがあるため）
-    private(set) var fileTypeMode: FileTypeMode = .dng {
+    /// 1枚表示で見ているソース（UserDefaultsに永続化）。
+    /// 既定はカメラが描いた絵 — 速く、グリッドと同じ絵で、切り替わりが起きない
+    private(set) var displaySource: DisplaySource = .cameraJPEG {
         didSet {
-            UserDefaults.standard.set(fileTypeMode.rawValue, forKey: "fileTypeMode")
+            UserDefaults.standard.set(displaySource.rawValue, forKey: "displaySource")
         }
+    }
+    /// 表示にカメラが描いた絵を使うか。displaySource から導出する
+    var prefersCameraRendering: Bool { displaySource == .cameraJPEG }
+
+    /// 1枚表示のソースを切り替える（J）。デコード結果の意味が変わるのでフレームを作り直す
+    func toggleDisplaySource() {
+        guard viewMode != .grid else {
+            statusText = "ソースの切替は1枚表示で行えます"
+            return
+        }
+        displaySource = displaySource.toggled
+        statusText =
+            displaySource == .cameraJPEG
+            ? "カメラが描いた絵（JPG）" : "Fのデコード（DNG）"
+        rebuildFramesForRenderingChange()
+    }
+
+    /// ステータスバーに出す「今どちらの絵を見ているか」
+    var displaySourceText: String {
+        guard viewMode == .single, currentFrame != nil else { return "" }
+        return displaySource.displayName
     }
     private(set) var currentFolder: URL?
     /// マウント中のSDカード等（NSWorkspaceの通知で更新）
     private(set) var removableVolumes: [RemovableVolume] = []
-    private(set) var recentFolders: [URL] = []
+    /// フォルダごとの選別進捗（積み残し）。起動画面で「どれが残っているか」に答える
+    private(set) var folderProgress: [FolderProgress] = []
+    /// 選び終わった瞬間に出す内訳。nil = 出していない
+    private(set) var selectionCompletion: SelectionCompletion?
+    /// 完了を知らせ済みのフォルダ（同じ完了で何度も出さない）
+    @ObservationIgnored private var announcedCompletionFolder: URL?
+    /// 直近の書き出し先。「手放す」の最後の一歩をFinderへ渡すために持つ
+    private(set) var lastExportDestination: URL?
+
+    /// 残っているフォルダを先にした一覧
+    var orderedFolderProgress: [FolderProgress] {
+        FolderProgressStore.ordered(folderProgress)
+    }
+    /// 積み残しの総ショット数
+    var remainingShotsTotal: Int {
+        FolderProgressStore.remainingTotal(folderProgress)
+    }
+    /// 既存メニュー用。積み残しの並びから取り出す
+    var recentFolders: [URL] { orderedFolderProgress.map(\.url) }
 
     var windowTitle: String {
         currentFolder?.lastPathComponent ?? "F"
@@ -167,16 +235,16 @@ final class AppModel {
     @ObservationIgnored private var qualityAnalysisTask: Task<Void, Never>?
     @ObservationIgnored private var qualityAnalysisGeneration = 0
 
-    /// ファイル種別モード適用後の全ファイル。「全n件」表示やエクスポート対象の基底
+    /// 1ショット1件の全リスト（同名のDNG+JPGペアはDNGを代表に1件）。
+    /// 「全n件」表示やエクスポート対象の基底
     var typedFiles: [URL] {
-        LibrarySelection.typedFiles(files, mode: fileTypeMode)
+        LibrarySelection.shotFiles(files)
     }
 
-    /// 種別モード+フィルター適用後の表示・送り対象。グリッドとナビゲーションはこちらを使う
+    /// フィルター適用後の表示・送り対象。グリッドとナビゲーションはこちらを使う
     var visibleFiles: [URL] {
         LibrarySelection.visibleFiles(
             files,
-            mode: fileTypeMode,
             filter: filter,
             ratings: ratings,
             labels: labels,
@@ -226,7 +294,7 @@ final class AppModel {
 
     var selectionProgressText: String {
         let progress = LibrarySelection.selectionProgress(
-            files, mode: fileTypeMode, ratings: ratings)
+            files, ratings: ratings)
         guard progress.total > 0 else { return "" }
         return "選別済み \(progress.evaluated) / \(progress.total)"
     }
@@ -241,9 +309,13 @@ final class AppModel {
     }
 
     var zoomText: String {
-        guard viewMode == .single, zoomMode == .actualSize else { return "" }
-        let resolved = currentFrame?.frame.isFullResolution == true
-        return resolved ? "100%" : "100%(展開中…)"
+        guard viewMode == .single, let scale = zoomMode.scaleValue else { return "" }
+        let percent = Int((scale * 100).rounded())
+        guard let frame = currentFrame?.frame else { return "\(percent)%" }
+        // 手持ちの画素を超えて拡大している間は、より良いものを取りに行っている
+        let magnified = scale > frame.nativeScale + 0.001
+        return magnified && !frame.isFullResolution
+            ? "\(percent)%(展開中…)" : "\(percent)%"
     }
 
     var currentURL: URL? {
@@ -320,7 +392,7 @@ final class AppModel {
         var candidateFilter = filter
         candidateFilter.evaluation = .unrated
         let candidates = LibrarySelection.visibleFiles(
-            files, mode: fileTypeMode, filter: candidateFilter, ratings: ratings,
+            files, filter: candidateFilter, ratings: ratings,
             labels: labels, keywords: keywords)
         guard !candidates.isEmpty else {
             statusText = "未評価の写真はありません"
@@ -336,17 +408,6 @@ final class AppModel {
         currentIndex = candidates.firstIndex(of: destination) ?? 0
         statusText = ""
         if viewMode == .single { loadCurrent() }
-    }
-
-    /// ファイル種別モードの切替。選択中のファイルが消える場合は
-    /// 同basenameのペア相手（DNG⇔JPG）へ選択を引き継ぐ
-    func setFileTypeMode(_ mode: FileTypeMode) {
-        guard mode != fileTypeMode else { return }
-        let selected = currentURL
-        fileTypeMode = mode
-        reselect(previous: selected)
-        scheduleStackAnalysis()
-        scheduleQualityAnalysis()
     }
 
     /// 表示対象リストが変わった後（フィルター/種別切替）の選択位置の整合
@@ -436,7 +497,7 @@ final class AppModel {
     func bootstrap() {
         refreshRemovableVolumes()
         observeVolumeChanges()
-        loadRecentFolders()
+        loadFolderProgress()
         let savedCellSize = UserDefaults.standard.double(forKey: "gridCellSize")
         if savedCellSize >= 120 { gridCellSize = savedCellSize }
         showInfoPanel = UserDefaults.standard.bool(forKey: "showInfoPanel")
@@ -457,10 +518,10 @@ final class AppModel {
             analyzeTechnicalQuality = UserDefaults.standard.bool(
                 forKey: "analyzeTechnicalQuality")
         }
-        if let saved = UserDefaults.standard.string(forKey: "fileTypeMode"),
-            let mode = FileTypeMode(rawValue: saved)
+        if let saved = UserDefaults.standard.string(forKey: "displaySource"),
+            let source = DisplaySource(rawValue: saved)
         {
-            fileTypeMode = mode
+            displaySource = source
         }
 
         let arguments = CommandLine.arguments
@@ -518,6 +579,8 @@ final class AppModel {
         metadataHistory.removeAll()
         updateHistoryAvailability()
         zoomMode = .fit
+        selectionCompletion = nil
+        announcedCompletionFolder = nil
         statusText = "読み込み中…"
 
         // SDカードは DCIM/100LEICA/ のようにサブフォルダに入るため再帰で探す。
@@ -533,7 +596,7 @@ final class AppModel {
         files = found
         statusText = files.isEmpty ? "DNG/JPGが見つかりません" : ""
         if !files.isEmpty {
-            addRecentFolder(url)
+            updateFolderProgress(announcesCompletion: false)
             // 仕様: フォルダを開く → サムネグリッド（autotestは1枚表示で計測）
             if isAutotest {
                 viewMode = .single
@@ -576,21 +639,101 @@ final class AppModel {
         }
     }
 
+    private static let folderProgressKey = "folderProgress"
+    /// 旧形式（パスの配列のみ）。移行のためだけに読む
     private static let recentFoldersKey = "recentFolders"
 
-    private func loadRecentFolders() {
-        let paths = UserDefaults.standard.stringArray(forKey: Self.recentFoldersKey) ?? []
-        recentFolders = paths
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    private func loadFolderProgress() {
+        let defaults = UserDefaults.standard
+        let stored: [FolderProgress] =
+            if let data = defaults.data(forKey: Self.folderProgressKey) {
+                FolderProgressStore.decode(data)
+            } else {
+                FolderProgressStore.migrated(
+                    fromPaths: defaults.stringArray(forKey: Self.recentFoldersKey) ?? [],
+                    at: Date())
+            }
+        // カードを抜いた等で消えたフォルダは積み残しから外す
+        folderProgress = FolderProgressStore.pruned(stored) {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+        saveFolderProgress()
     }
 
-    private func addRecentFolder(_ url: URL) {
-        var recents = recentFolders.filter { $0 != url }
-        recents.insert(url, at: 0)
-        recentFolders = Array(recents.prefix(5))
-        UserDefaults.standard.set(
-            recentFolders.map(\.path), forKey: Self.recentFoldersKey)
+    private func saveFolderProgress() {
+        guard let data = FolderProgressStore.encode(folderProgress) else { return }
+        UserDefaults.standard.set(data, forKey: Self.folderProgressKey)
+    }
+
+    /// 現在のフォルダの進捗を積み残し一覧へ反映する。
+    /// announcesCompletion は「ユーザーの操作で選び終わったか」。
+    /// XMPからの復元で既に完了していた場合は記録だけして黙る（開くたびに祝わない）
+    private func updateFolderProgress(announcesCompletion: Bool) {
+        guard let folder = currentFolder else { return }
+        let progress = LibrarySelection.selectionProgress(
+            files, ratings: ratings)
+        folderProgress = FolderProgressStore.upserted(
+            FolderProgress(url: folder, progress: progress, lastOpened: Date()),
+            into: folderProgress)
+        saveFolderProgress()
+
+        switch CompletionAnnouncer.decide(
+            progress: progress,
+            alreadyAnnounced: announcedCompletionFolder == folder,
+            isUserAction: announcesCompletion)
+        {
+        case .announce:
+            announcedCompletionFolder = folder
+            selectionCompletion = LibrarySelection.completion(
+                files, ratings: ratings,
+                folderName: folder.lastPathComponent)
+        case .markSilently:
+            announcedCompletionFolder = folder
+        case .reset:
+            announcedCompletionFolder = nil
+            selectionCompletion = nil
+        case .none:
+            break
+        }
+    }
+
+    /// 完了パネルの数字から、その写真たちへ移動する。
+    /// アプリが「次はこれをしましょう」と指示するのではなく、対象へ戻すだけにする
+    func showShots(_ evaluation: EvaluationFilter) {
+        var next = FilterState()
+        next.evaluation = evaluation
+        setFilter(next)
+        viewMode = .grid
+        selectionCompletion = nil
+    }
+
+    func dismissSelectionCompletion() {
+        selectionCompletion = nil
+    }
+
+    /// 書き出し先をFinderで開く。写真そのものは外へ送らず、引き渡しで止める
+    func revealLastExportDestination() {
+        guard let url = lastExportDestination else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// 表示に使う絵の設定が変わったので、保持中のフレームを作り直す
+    private func rebuildFramesForRenderingChange() {
+        // 今表示しているフレームは消さない。消すと差し替えが届くまでの数msだけ
+        // 「写真が無い」状態になり、空画面がちらつく。
+        // テクスチャは currentFrame が保持しているのでキャッシュを空にしても安全
+        hotFrames.removeAll()
+        let cache = cache
+        Task { [weak self] in
+            await cache.removeAll()
+            self?.reloadAfterRenderingChange()
+        }
+    }
+
+    private func reloadAfterRenderingChange() {
+        guard !files.isEmpty, viewMode != .grid else { return }
+        // 差し替えなので、前のフレームを消さずに読み直す
+        loadCurrent()
     }
 
     /// 既存XMPサイドカーからレートとラベルを復元する
@@ -627,6 +770,8 @@ final class AppModel {
         ratings.merge(restoredRatings) { current, _ in current } // セッション中の変更を優先
         labels.merge(restoredLabels) { current, _ in current }
         keywords.merge(restoredKeywords) { current, _ in current }
+        // 既に選び終わっていたフォルダを開き直しただけなので、完了は記録するが知らせない
+        updateFolderProgress(announcesCompletion: false)
     }
 
     // MARK: - 近接カットの自動スタック
@@ -795,7 +940,7 @@ final class AppModel {
             navigationStartMedia = CACurrentMediaTime()
             navigateState = signposter.beginInterval("navigate")
             lastDecodeDuration = hot.decodeDuration
-            let presented = PresentedFrame(generation: generation, frame: hot)
+            let presented = PresentedFrame(generation: generation, frame: hot, url: url)
             currentFrame = presented
             statusText = ""
             // SwiftUIの次回更新を待たず、このランループで直接描画（次のvsyncでpresent）
@@ -807,7 +952,7 @@ final class AppModel {
                 _ = try? await cache.value(for: FrameKey(url: url, full: false)) { hot }
                 await self?.schedulePrefetch()
             }
-            if zoomMode == .actualSize {
+            if !zoomMode.isFit {
                 ensureFullResolution()
             }
             return
@@ -828,7 +973,7 @@ final class AppModel {
         let winner = comparisonURLs[0]
         comparisonURLs = [winner, visible[candidate]]
         comparisonFrames = comparisonFrames.filter { $0.key == winner }
-        loadComparisonFrames(fullResolution: zoomMode == .actualSize)
+        loadComparisonFrames(fullResolution: !zoomMode.isFit)
     }
 
     /// フィルムストリップ等からの任意位置ジャンプ。
@@ -911,15 +1056,32 @@ final class AppModel {
     /// Z / Space: fit ⇔ 100%等倍
     func toggleZoom() {
         guard viewMode != .grid else { return }
-        zoomMode = zoomMode == .fit ? .actualSize : .fit
+        applyZoom(zoomMode.isFit ? .actualSize : .fit)
+    }
+
+    /// トラックパッドのピンチなど、ビュー側で決まった倍率を受ける。
+    /// ビューは既に自前で描画済みなので、ここではモデル状態と後続処理だけ揃える
+    func setZoomFromGesture(_ mode: ZoomMode) {
+        guard viewMode != .grid, zoomMode != mode else { return }
+        zoomMode = mode
         if viewMode == .comparison {
-            comparisonLeftView?.setZoomMode(zoomMode)
-            comparisonRightView?.setZoomMode(zoomMode)
-            if zoomMode == .actualSize { loadComparisonFrames(fullResolution: true) }
-        } else {
-            renderView?.setZoomMode(zoomMode)
+            comparisonLeftView?.setZoomMode(mode)
+            comparisonRightView?.setZoomMode(mode)
+            if !mode.isFit { loadComparisonFrames(fullResolution: true) }
         }
-        if viewMode == .single, zoomMode == .actualSize {
+        if viewMode == .single, !mode.isFit { ensureFullResolution() }
+    }
+
+    private func applyZoom(_ mode: ZoomMode) {
+        zoomMode = mode
+        if viewMode == .comparison {
+            comparisonLeftView?.setZoomMode(mode)
+            comparisonRightView?.setZoomMode(mode)
+            if !mode.isFit { loadComparisonFrames(fullResolution: true) }
+        } else {
+            renderView?.setZoomMode(mode)
+        }
+        if viewMode == .single, !mode.isFit {
             ensureFullResolution()
         }
     }
@@ -967,12 +1129,13 @@ final class AppModel {
         comparisonURLs = [winner, visible[furthestIndex + 1]]
         comparisonFrames = comparisonFrames.filter { $0.key == winner }
         statusText = ""
-        loadComparisonFrames(fullResolution: zoomMode == .actualSize)
+        loadComparisonFrames(fullResolution: !zoomMode.isFit)
     }
 
     private func loadComparisonFrames(fullResolution: Bool) {
         let requestedURLs = comparisonURLs
         let targetPixels = displayTargetPixels
+        let cameraRendering = prefersCameraRendering
         let cache = cache
         for url in requestedURLs where comparisonFrames[url] == nil
             || (fullResolution && comparisonFrames[url]?.frame.isFullResolution != true)
@@ -983,9 +1146,11 @@ final class AppModel {
                         for: FrameKey(url: url, full: fullResolution),
                         loader: {
                             let cpu = try fullResolution
-                                ? ImagePipeline.loadFullResolutionFrame(from: url)
+                                ? ImagePipeline.loadFullResolutionFrame(
+                                    from: url, prefersCameraRendering: cameraRendering)
                                 : ImagePipeline.loadDisplayFrame(
-                                    from: url, displayTarget: targetPixels)
+                                    from: url, displayTarget: targetPixels,
+                                    prefersCameraRendering: cameraRendering)
                             return try TextureFactory.makeFrame(from: cpu)
                         })
                 else { return }
@@ -999,22 +1164,28 @@ final class AppModel {
     ) {
         guard viewMode == .comparison, comparisonURLs == urls else { return }
         generation += 1
-        comparisonFrames[url] = PresentedFrame(generation: generation, frame: frame)
+        comparisonFrames[url] = PresentedFrame(generation: generation, frame: frame, url: url)
     }
 
     /// 表示中フレームがフル解像でなければ（M262のハーフサイズ）、
     /// フルデモザイクを遅延実行して差し替える
+    /// 手持ちの画素を超えて拡大しているときだけ、フル解像度を取りに行く。
+    /// カメラの絵のようにこれ以上の画素が存在しないソースでは発火しない
     private func ensureFullResolution() {
         guard let url = currentURL,
-            let presented = currentFrame, !presented.frame.isFullResolution
+            let presented = currentFrame, !presented.frame.isFullResolution,
+            let scale = zoomMode.scaleValue,
+            scale > presented.frame.nativeScale + 0.001
         else { return }
         let requested = generation
         let cache = cache
+        let cameraRendering = prefersCameraRendering
         Task { [weak self] in
             guard
                 let frame = try? await cache.value(for: FrameKey(url: url, full: true), loader: {
                     try Task.checkCancellation()
-                    let cpu = try ImagePipeline.loadFullResolutionFrame(from: url)
+                    let cpu = try ImagePipeline.loadFullResolutionFrame(
+                        from: url, prefersCameraRendering: cameraRendering)
                     return try TextureFactory.makeFrame(from: cpu)
                 })
             else { return }
@@ -1024,9 +1195,9 @@ final class AppModel {
 
     private func swapToFullResolution(_ frame: TextureFrame, requested: Int) {
         // 差し替え前にユーザーが移動/ズーム解除していたら破棄
-        guard requested == generation, zoomMode == .actualSize else { return }
+        guard requested == generation, !zoomMode.isFit, let url = currentURL else { return }
         generation += 1
-        let presented = PresentedFrame(generation: generation, frame: frame)
+        let presented = PresentedFrame(generation: generation, frame: frame, url: url)
         currentFrame = presented
         renderView?.show(presented)
     }
@@ -1190,6 +1361,8 @@ final class AppModel {
             writeMetadataValue(value, for: edit.imageURL)
         }
         if let focusURL = transaction.focusURL { focus(on: focusURL) }
+        // ユーザーの操作で選び終わったなら、その瞬間を知らせる
+        updateFolderProgress(announcesCompletion: true)
     }
 
     private func applyMetadataValue(_ value: MetadataValue, to urls: [URL]) {
@@ -1255,25 +1428,30 @@ final class AppModel {
 
     // MARK: - エクスポート（⌘E）
 
-    /// scope に該当するエクスポート対象。件数プレビューにも使う。
-    /// 種別モードで隠れているファイルは対象にしない
-    func exportURLs(for scope: ExportScope) -> [URL] {
-        switch scope {
-        case .visible:
-            visibleFiles
-        case .minRating(let n):
-            typedFiles.filter { (ratings[$0] ?? 0) >= n }
-        case .label(let wanted):
-            typedFiles.filter { labels[$0] == wanted }
-        case .keyword(let wanted):
-            typedFiles.filter { keywords[$0]?.contains(wanted) ?? false }
+    /// 書き出す対象。レート付けと同じく「選ばれているもの」を対象にする。
+    /// 選択が無ければ表示中のすべて（＝フィルターの結果）。
+    /// レート・ラベル・キーワードでの絞り込みはフィルター側の仕事で、ここでは聞かない
+    var exportTargetURLs: [URL] {
+        if !gridSelection.isEmpty {
+            let selected = visibleFiles.filter { gridSelection.contains($0) }
+            if !selected.isEmpty { return selected }
         }
+        return visibleFiles
     }
 
-    /// JPEG書き出しの件数プレビュー。DNG＋JPGペアは1ショットとして数える
-    func jpegExportShotCount(for scope: ExportScope) -> Int {
+    /// 何が書き出されるのかを、押す前に言い切るための説明
+    var exportTargetDescription: String {
+        let shots = exportTargetShotCount
+        if !gridSelection.isEmpty, exportTargetURLs.count != visibleFiles.count {
+            return "選択中の \(shots) ショット"
+        }
+        return filter.isActive ? "表示中の \(shots) ショット" : "\(shots) ショット"
+    }
+
+    /// DNG＋JPGペアは1ショットとして数える
+    var exportTargetShotCount: Int {
         Set(
-            exportURLs(for: scope).map {
+            exportTargetURLs.map {
                 $0.standardizedFileURL.deletingPathExtension().path
             }
         ).count
@@ -1285,11 +1463,9 @@ final class AppModel {
     }
 
     /// 書き出し先を選ばせてコピーを開始。同名ファイルは上書きせずスキップ
-    func runExport(
-        scope: ExportScope, includeSidecars: Bool, verifyChecksum: Bool
-    ) {
+    func runExport(includeSidecars: Bool, verifyChecksum: Bool) {
         guard exportProgress == nil else { return }
-        let sources = exportURLs(for: scope)
+        let sources = exportTargetURLs
         guard !sources.isEmpty, let sourceRoot = currentFolder else { return }
 
         let panel = NSOpenPanel()
@@ -1306,6 +1482,7 @@ final class AppModel {
             destination: destination,
             includeSidecars: includeSidecars)
         guard confirmExportConflicts(plan) else { return }
+        lastExportDestination = destination
 
         exportProgress = ExportProgress(
             completed: 0, total: plan.items.count + plan.sidecars.count)
@@ -1343,9 +1520,9 @@ final class AppModel {
 
     /// 撮って出しJPEGの書き出し。カメラが描いたJPEG（ペアJPG → DNG内の原寸埋め込みJPEG）を
     /// 優先し、原寸ならバイト列を再エンコードせずに書き出す
-    func runJPEGExport(scope: ExportScope, settings: JPEGExportSettings) {
+    func runJPEGExport(settings: JPEGExportSettings) {
         guard exportProgress == nil else { return }
-        let sources = exportURLs(for: scope)
+        let sources = exportTargetURLs
         guard !sources.isEmpty, let sourceRoot = currentFolder else { return }
 
         let panel = NSOpenPanel()
@@ -1362,6 +1539,7 @@ final class AppModel {
             destination: destination,
             settings: settings)
         guard confirmJPEGExportConflicts(plan) else { return }
+        lastExportDestination = destination
 
         // レート埋め込み用。detached タスクへ値型で渡す。
         // キーは元ファイル（出力先はフラット化時に重複しうるので使わない）
@@ -1566,6 +1744,11 @@ final class AppModel {
         let visible = visibleFiles
         guard visible.indices.contains(currentIndex) else { return }
         let url = visible[currentIndex]
+        // 別の写真へ移るときに前のカットを残すと、新しいフレームが届くまでの数msだけ
+        // 「1つ前の写真」が見えてしまう。同じ写真の差し替え（ソース切替・等倍）では残す
+        if let presented = currentFrame, presented.url != url {
+            currentFrame = nil
+        }
         generation += 1
         let requested = generation
         navigationStart = ContinuousClock.now
@@ -1574,13 +1757,15 @@ final class AppModel {
 
         let cache = cache
         let target = displayTargetPixels
+        let cameraRendering = prefersCameraRendering
         Task { [weak self] in
             let result: Result<TextureFrame, any Error>
             do {
                 let frame = try await cache.value(for: FrameKey(url: url, full: false)) {
                     try Task.checkCancellation()
                     let cpu = try ImagePipeline.loadDisplayFrame(
-                        from: url, displayTarget: target)
+                        from: url, displayTarget: target,
+                        prefersCameraRendering: cameraRendering)
                     return try TextureFactory.makeFrame(from: cpu)
                 }
                 result = .success(frame)
@@ -1593,8 +1778,9 @@ final class AppModel {
         }
 
         // キャッシュミスなら埋め込みプレビューを速報表示（本デコード完了時に差し替え）。
-        // JPGは埋め込みプレビューが極小サムネしかないため対象外
-        guard !url.isJPEGFile else { return }
+        // JPGは埋め込みプレビューが極小サムネしかないため対象外。
+        // カメラの絵で見ているときは本デコード自体がそのプレビューなので、速報を出す意味がない
+        guard !url.isJPEGFile, !prefersCameraRendering else { return }
         Task.detached(priority: .userInitiated) { [weak self] in
             guard await cache.peek(FrameKey(url: url, full: false)) == nil,
                 let cpu = try? ImagePipeline.loadProvisionalFrame(from: url),
@@ -1608,10 +1794,12 @@ final class AppModel {
     /// present は本フレームと同じ世代で行い、計測（frameDidPresent）は
     /// 「最初に何かが見えるまで」の時間を指すことになる
     private func presentProvisional(_ frame: TextureFrame, requested: Int) {
-        guard requested == generation, realFrameGeneration != requested else { return }
+        guard requested == generation, realFrameGeneration != requested,
+            let url = currentURL
+        else { return }
         provisionalGeneration = requested
         lastDecodeDuration = frame.decodeDuration
-        let presented = PresentedFrame(generation: requested, frame: frame)
+        let presented = PresentedFrame(generation: requested, frame: frame, url: url)
         currentFrame = presented
         renderView?.show(presented)
         lastWorkMS = (CACurrentMediaTime() - navigationStartMedia) * 1000
@@ -1619,7 +1807,7 @@ final class AppModel {
 
     private func finishLoad(_ result: Result<TextureFrame, any Error>, requested: Int) {
         // キー連打で古い結果が後から届いた場合は破棄
-        guard requested == generation else { return }
+        guard requested == generation, let currentURL else { return }
         switch result {
         case .success(let frame):
             realFrameGeneration = requested
@@ -1633,15 +1821,15 @@ final class AppModel {
             } else {
                 presentGeneration = requested
             }
-            let presented = PresentedFrame(generation: presentGeneration, frame: frame)
+            let presented = PresentedFrame(
+                generation: presentGeneration, frame: frame,
+                url: currentURL)
             currentFrame = presented
             statusText = ""
             renderView?.show(presented)
             lastWorkMS = (CACurrentMediaTime() - navigationStartMedia) * 1000
-            if let url = currentURL {
-                storeHotFrame(frame, for: url)
-            }
-            if zoomMode == .actualSize {
+            storeHotFrame(frame, for: currentURL)
+            if !zoomMode.isFit {
                 ensureFullResolution()
             }
         case .failure(let error):
@@ -1665,11 +1853,14 @@ final class AppModel {
         await cache.cancelPrefetches(keeping: keep)
         trimHotFrames()
         let target = displayTargetPixels
+        let cameraRendering = prefersCameraRendering
         for index in candidates {
             let url = visible[index]
             let task = await cache.prefetch(key: FrameKey(url: url, full: false)) {
                 try Task.checkCancellation()
-                let cpu = try ImagePipeline.loadDisplayFrame(from: url, displayTarget: target)
+                let cpu = try ImagePipeline.loadDisplayFrame(
+                    from: url, displayTarget: target,
+                    prefersCameraRendering: cameraRendering)
                 return try TextureFactory.makeFrame(from: cpu)
             }
             Task { [weak self] in

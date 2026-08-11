@@ -101,6 +101,16 @@ public actor LRUByteCache<Key: Hashable & Sendable, Value: Sendable> {
         }
     }
 
+    /// 保持中の値をすべて捨て、進行中のロードもキャンセルする。
+    /// デコード結果の意味が変わる設定（表示に使う絵の切り替え等）で作り直すために使う
+    public func removeAll() {
+        for task in inflight.values { task.cancel() }
+        inflight.removeAll()
+        prefetching.removeAll()
+        entries.removeAll()
+        stats.totalBytes = 0
+    }
+
     // MARK: - 内部
 
     private func startLoad(

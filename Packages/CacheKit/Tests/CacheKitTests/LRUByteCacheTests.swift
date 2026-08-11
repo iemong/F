@@ -39,6 +39,27 @@ struct LRUByteCacheTests {
         #expect(stats.totalBytes == 100)
     }
 
+    @Test func removeAllで保持中の値と合計バイトが消える() async throws {
+        let cache = LRUByteCache<String, Int>(byteLimit: 1000) { _ in 100 }
+        _ = try await cache.value(for: "a") { 1 }
+        _ = try await cache.value(for: "b") { 2 }
+        #expect(await cache.currentStats().totalBytes == 200)
+
+        await cache.removeAll()
+        #expect(await cache.peek("a") == nil)
+        #expect(await cache.peek("b") == nil)
+        #expect(await cache.currentStats().totalBytes == 0)
+
+        // 捨てた後もローダーは通常どおり動く（作り直せる）
+        let counter = LoadCounter()
+        let reloaded = try await cache.value(for: "a") {
+            await counter.increment("a")
+            return 9
+        }
+        #expect(reloaded == 9)
+        #expect(await counter.count("a") == 1)
+    }
+
     @Test func peekはロードも統計更新もしない() async throws {
         let cache = LRUByteCache<String, Int>(byteLimit: 1000) { _ in 100 }
 
