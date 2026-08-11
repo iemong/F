@@ -178,6 +178,15 @@ struct SettingsView: View {
             }
             Section("表示") {
                 Toggle("下部にショートカットを表示", isOn: $model.showShortcutBar)
+                Toggle("カメラが描いた絵で表示する", isOn: $model.prefersCameraRendering)
+                Text(
+                    "M262のように原寸JPEGを持たない機種で、Fが自前でデコードした絵ではなく"
+                        + "カメラが描いた埋め込みプレビュー（1472×976）をそのまま表示します。"
+                        + "解像度は下がりますが、選ぶ対象がカメラの絵になります。"
+                        + "Q3は常にカメラのJPEGです。等倍（Z）は従来どおりフル解像度です。"
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
             }
             Section("選別アシスト") {
                 Toggle("近接カットを自動スタック", isOn: $model.autoStackNearbyShots)
@@ -185,7 +194,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 430, height: 340)
+        .frame(width: 430, height: 440)
         .navigationTitle("設定")
     }
 }

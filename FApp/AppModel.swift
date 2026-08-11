@@ -123,10 +123,37 @@ final class AppModel {
             UserDefaults.standard.set(fileTypeMode.rawValue, forKey: "fileTypeMode")
         }
     }
+    /// 原寸JPEGを持たない機種（M262）で、raw の自前デコードではなく
+    /// カメラが描いた埋め込みプレビューを表示に使う（既定は無効＝高精細を優先）
+    var prefersCameraRendering = false {
+        didSet {
+            UserDefaults.standard.set(prefersCameraRendering, forKey: "prefersCameraRendering")
+            guard oldValue != prefersCameraRendering else { return }
+            rebuildFramesForRenderingChange()
+        }
+    }
     private(set) var currentFolder: URL?
     /// マウント中のSDカード等（NSWorkspaceの通知で更新）
     private(set) var removableVolumes: [RemovableVolume] = []
-    private(set) var recentFolders: [URL] = []
+    /// フォルダごとの選別進捗（積み残し）。起動画面で「どれが残っているか」に答える
+    private(set) var folderProgress: [FolderProgress] = []
+    /// 選び終わった瞬間に出す内訳。nil = 出していない
+    private(set) var selectionCompletion: SelectionCompletion?
+    /// 完了を知らせ済みのフォルダ（同じ完了で何度も出さない）
+    @ObservationIgnored private var announcedCompletionFolder: URL?
+    /// 直近の書き出し先。「手放す」の最後の一歩をFinderへ渡すために持つ
+    private(set) var lastExportDestination: URL?
+
+    /// 残っているフォルダを先にした一覧
+    var orderedFolderProgress: [FolderProgress] {
+        FolderProgressStore.ordered(folderProgress)
+    }
+    /// 積み残しの総ショット数
+    var remainingShotsTotal: Int {
+        FolderProgressStore.remainingTotal(folderProgress)
+    }
+    /// 既存メニュー用。積み残しの並びから取り出す
+    var recentFolders: [URL] { orderedFolderProgress.map(\.url) }
 
     var windowTitle: String {
         currentFolder?.lastPathComponent ?? "F"
@@ -347,6 +374,8 @@ final class AppModel {
         reselect(previous: selected)
         scheduleStackAnalysis()
         scheduleQualityAnalysis()
+        // 種別が変わるとショット総数が変わるので積み残しを数え直す
+        updateFolderProgress(announcesCompletion: false)
     }
 
     /// 表示対象リストが変わった後（フィルター/種別切替）の選択位置の整合
@@ -436,7 +465,11 @@ final class AppModel {
     func bootstrap() {
         refreshRemovableVolumes()
         observeVolumeChanges()
-        loadRecentFolders()
+        loadFolderProgress()
+        if UserDefaults.standard.object(forKey: "prefersCameraRendering") != nil {
+            prefersCameraRendering = UserDefaults.standard.bool(
+                forKey: "prefersCameraRendering")
+        }
         let savedCellSize = UserDefaults.standard.double(forKey: "gridCellSize")
         if savedCellSize >= 120 { gridCellSize = savedCellSize }
         showInfoPanel = UserDefaults.standard.bool(forKey: "showInfoPanel")
@@ -518,6 +551,8 @@ final class AppModel {
         metadataHistory.removeAll()
         updateHistoryAvailability()
         zoomMode = .fit
+        selectionCompletion = nil
+        announcedCompletionFolder = nil
         statusText = "読み込み中…"
 
         // SDカードは DCIM/100LEICA/ のようにサブフォルダに入るため再帰で探す。
@@ -533,7 +568,7 @@ final class AppModel {
         files = found
         statusText = files.isEmpty ? "DNG/JPGが見つかりません" : ""
         if !files.isEmpty {
-            addRecentFolder(url)
+            updateFolderProgress(announcesCompletion: false)
             // 仕様: フォルダを開く → サムネグリッド（autotestは1枚表示で計測）
             if isAutotest {
                 viewMode = .single
@@ -576,21 +611,88 @@ final class AppModel {
         }
     }
 
+    private static let folderProgressKey = "folderProgress"
+    /// 旧形式（パスの配列のみ）。移行のためだけに読む
     private static let recentFoldersKey = "recentFolders"
 
-    private func loadRecentFolders() {
-        let paths = UserDefaults.standard.stringArray(forKey: Self.recentFoldersKey) ?? []
-        recentFolders = paths
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    private func loadFolderProgress() {
+        let defaults = UserDefaults.standard
+        let stored: [FolderProgress] =
+            if let data = defaults.data(forKey: Self.folderProgressKey) {
+                FolderProgressStore.decode(data)
+            } else {
+                FolderProgressStore.migrated(
+                    fromPaths: defaults.stringArray(forKey: Self.recentFoldersKey) ?? [],
+                    at: Date())
+            }
+        // カードを抜いた等で消えたフォルダは積み残しから外す
+        folderProgress = FolderProgressStore.pruned(stored) {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+        saveFolderProgress()
     }
 
-    private func addRecentFolder(_ url: URL) {
-        var recents = recentFolders.filter { $0 != url }
-        recents.insert(url, at: 0)
-        recentFolders = Array(recents.prefix(5))
-        UserDefaults.standard.set(
-            recentFolders.map(\.path), forKey: Self.recentFoldersKey)
+    private func saveFolderProgress() {
+        guard let data = FolderProgressStore.encode(folderProgress) else { return }
+        UserDefaults.standard.set(data, forKey: Self.folderProgressKey)
+    }
+
+    /// 現在のフォルダの進捗を積み残し一覧へ反映する。
+    /// announcesCompletion は「ユーザーの操作で選び終わったか」。
+    /// XMPからの復元で既に完了していた場合は記録だけして黙る（開くたびに祝わない）
+    private func updateFolderProgress(announcesCompletion: Bool) {
+        guard let folder = currentFolder else { return }
+        let progress = LibrarySelection.selectionProgress(
+            files, mode: fileTypeMode, ratings: ratings)
+        folderProgress = FolderProgressStore.upserted(
+            FolderProgress(url: folder, progress: progress, lastOpened: Date()),
+            into: folderProgress)
+        saveFolderProgress()
+
+        switch CompletionAnnouncer.decide(
+            progress: progress,
+            alreadyAnnounced: announcedCompletionFolder == folder,
+            isUserAction: announcesCompletion)
+        {
+        case .announce:
+            announcedCompletionFolder = folder
+            selectionCompletion = LibrarySelection.completion(
+                files, mode: fileTypeMode, ratings: ratings,
+                folderName: folder.lastPathComponent)
+        case .markSilently:
+            announcedCompletionFolder = folder
+        case .reset:
+            announcedCompletionFolder = nil
+            selectionCompletion = nil
+        case .none:
+            break
+        }
+    }
+
+    func dismissSelectionCompletion() {
+        selectionCompletion = nil
+    }
+
+    /// 書き出し先をFinderで開く。写真そのものは外へ送らず、引き渡しで止める
+    func revealLastExportDestination() {
+        guard let url = lastExportDestination else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// 表示に使う絵の設定が変わったので、保持中のフレームを作り直す
+    private func rebuildFramesForRenderingChange() {
+        hotFrames.removeAll()
+        currentFrame = nil
+        let cache = cache
+        Task { [weak self] in
+            await cache.removeAll()
+            self?.reloadAfterRenderingChange()
+        }
+    }
+
+    private func reloadAfterRenderingChange() {
+        guard !files.isEmpty, viewMode != .grid else { return }
+        loadCurrent()
     }
 
     /// 既存XMPサイドカーからレートとラベルを復元する
@@ -627,6 +729,8 @@ final class AppModel {
         ratings.merge(restoredRatings) { current, _ in current } // セッション中の変更を優先
         labels.merge(restoredLabels) { current, _ in current }
         keywords.merge(restoredKeywords) { current, _ in current }
+        // 既に選び終わっていたフォルダを開き直しただけなので、完了は記録するが知らせない
+        updateFolderProgress(announcesCompletion: false)
     }
 
     // MARK: - 近接カットの自動スタック
@@ -973,6 +1077,7 @@ final class AppModel {
     private func loadComparisonFrames(fullResolution: Bool) {
         let requestedURLs = comparisonURLs
         let targetPixels = displayTargetPixels
+        let cameraRendering = prefersCameraRendering
         let cache = cache
         for url in requestedURLs where comparisonFrames[url] == nil
             || (fullResolution && comparisonFrames[url]?.frame.isFullResolution != true)
@@ -985,7 +1090,8 @@ final class AppModel {
                             let cpu = try fullResolution
                                 ? ImagePipeline.loadFullResolutionFrame(from: url)
                                 : ImagePipeline.loadDisplayFrame(
-                                    from: url, displayTarget: targetPixels)
+                                    from: url, displayTarget: targetPixels,
+                                    prefersCameraRendering: cameraRendering)
                             return try TextureFactory.makeFrame(from: cpu)
                         })
                 else { return }
@@ -1190,6 +1296,8 @@ final class AppModel {
             writeMetadataValue(value, for: edit.imageURL)
         }
         if let focusURL = transaction.focusURL { focus(on: focusURL) }
+        // ユーザーの操作で選び終わったなら、その瞬間を知らせる
+        updateFolderProgress(announcesCompletion: true)
     }
 
     private func applyMetadataValue(_ value: MetadataValue, to urls: [URL]) {
@@ -1306,6 +1414,7 @@ final class AppModel {
             destination: destination,
             includeSidecars: includeSidecars)
         guard confirmExportConflicts(plan) else { return }
+        lastExportDestination = destination
 
         exportProgress = ExportProgress(
             completed: 0, total: plan.items.count + plan.sidecars.count)
@@ -1362,6 +1471,7 @@ final class AppModel {
             destination: destination,
             settings: settings)
         guard confirmJPEGExportConflicts(plan) else { return }
+        lastExportDestination = destination
 
         // レート埋め込み用。detached タスクへ値型で渡す。
         // キーは元ファイル（出力先はフラット化時に重複しうるので使わない）
@@ -1574,13 +1684,15 @@ final class AppModel {
 
         let cache = cache
         let target = displayTargetPixels
+        let cameraRendering = prefersCameraRendering
         Task { [weak self] in
             let result: Result<TextureFrame, any Error>
             do {
                 let frame = try await cache.value(for: FrameKey(url: url, full: false)) {
                     try Task.checkCancellation()
                     let cpu = try ImagePipeline.loadDisplayFrame(
-                        from: url, displayTarget: target)
+                        from: url, displayTarget: target,
+                        prefersCameraRendering: cameraRendering)
                     return try TextureFactory.makeFrame(from: cpu)
                 }
                 result = .success(frame)
@@ -1665,11 +1777,14 @@ final class AppModel {
         await cache.cancelPrefetches(keeping: keep)
         trimHotFrames()
         let target = displayTargetPixels
+        let cameraRendering = prefersCameraRendering
         for index in candidates {
             let url = visible[index]
             let task = await cache.prefetch(key: FrameKey(url: url, full: false)) {
                 try Task.checkCancellation()
-                let cpu = try ImagePipeline.loadDisplayFrame(from: url, displayTarget: target)
+                let cpu = try ImagePipeline.loadDisplayFrame(
+                    from: url, displayTarget: target,
+                    prefersCameraRendering: cameraRendering)
                 return try TextureFactory.makeFrame(from: cpu)
             }
             Task { [weak self] in

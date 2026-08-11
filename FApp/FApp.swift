@@ -151,6 +151,11 @@ struct ContentView: View {
                 }
             }
 
+            if let completion = model.selectionCompletion {
+                CompletionPanelView(model: model, completion: completion)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+
             if model.showInfoPanel, let url = model.currentURL {
                 VStack {
                     HStack {
@@ -418,27 +423,60 @@ struct ContentView: View {
         .help("レート・ラベルで絞り込み")
     }
 
+    /// 起動直後の画面。カードが挿さっていればそれを主役にし、
+    /// 「どれがまだ残っているか」に答えることを最優先にする
     private var emptyState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 18) {
             Image(systemName: "photo.stack")
-                .font(.system(size: 48))
+                .font(.system(size: 44))
                 .foregroundStyle(.secondary)
-            Button("フォルダを開く…") {
-                model.openFolder()
-            }
-            if !model.recentFolders.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(model.recentFolders, id: \.self) { url in
+
+            if !model.removableVolumes.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(model.removableVolumes) { volume in
                         Button {
-                            model.openFolder(at: url)
+                            model.openVolume(volume)
                         } label: {
-                            Label(url.lastPathComponent, systemImage: "clock")
+                            Label(
+                                "SDカードを開く — \(volume.name)",
+                                systemImage: "sdcard.fill")
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .controlSize(.large)
                     }
                 }
             }
+
+            Button("フォルダを開く…") { model.openFolder() }
+                .controlSize(model.removableVolumes.isEmpty ? .large : .regular)
+
+            backlogList
+        }
+        .padding(24)
+    }
+
+    /// 積み残し。フォルダ名だけでなく「残り N / M」まで出す
+    @ViewBuilder
+    private var backlogList: some View {
+        if !model.folderProgress.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("最近のフォルダ")
+                    if model.remainingShotsTotal > 0 {
+                        Text("未選別 \(model.remainingShotsTotal)枚")
+                            .foregroundStyle(.cyan)
+                    }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+                ForEach(model.orderedFolderProgress, id: \.path) { entry in
+                    BacklogRowView(entry: entry) {
+                        model.openFolder(at: entry.url)
+                    }
+                }
+            }
+            .frame(width: 340)
+            .padding(.top, 4)
         }
     }
 
@@ -488,6 +526,17 @@ struct ContentView: View {
                 Text(model.statusText)
                     .foregroundStyle(.yellow)
             }
+            // 「手放す」の最後の一歩。書き出したらFinderへ引き渡せるようにする
+            if model.lastExportDestination != nil, model.exportProgress == nil {
+                Button {
+                    model.revealLastExportDestination()
+                } label: {
+                    Label("書き出し先を開く", systemImage: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.cyan)
+            }
         }
         .font(.system(size: 12, weight: .medium, design: .monospaced))
         .foregroundStyle(.white)
@@ -495,5 +544,40 @@ struct ContentView: View {
         .padding(.vertical, 7)
         .glassPanel(cornerRadius: 10)
         .padding(12)
+    }
+}
+
+/// 積み残し一覧の1行。「どれがまだ残っているか」を一目で返す
+struct BacklogRowView: View {
+    let entry: FolderProgress
+    let open: () -> Void
+
+    private var icon: String {
+        if entry.isComplete { return "checkmark.circle.fill" }
+        if entry.isUntouched { return "circle" }
+        return "circle.lefthalf.filled"
+    }
+
+    private var detail: String {
+        guard entry.isMeasured else { return "—" }
+        if entry.isComplete { return "選別済み \(entry.totalShots)" }
+        return "残り \(entry.remaining) / \(entry.totalShots)"
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .foregroundStyle(entry.isComplete ? Color.green : Color.cyan)
+                    .frame(width: 14)
+                Text(entry.name)
+                Spacer(minLength: 16)
+                Text(detail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(entry.isComplete ? Color.secondary : Color.cyan)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

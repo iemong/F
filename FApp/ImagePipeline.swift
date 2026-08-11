@@ -33,7 +33,12 @@ enum ImagePipelineError: Error {
 enum ImagePipeline {
     /// 表示用フレーム。displayTarget は縮小デコードの目標長辺px（最大スクリーンの長辺）。
     /// 縮小しても scene 寸法は原寸のままなので、等倍表示や差し替えの座標系は変わらない
-    static func loadDisplayFrame(from url: URL, displayTarget: Int) throws -> DisplayFrame {
+    /// prefersCameraRendering: 原寸JPEGを持たない機種（M262）で、raw を自前デコードせず
+    /// カメラが描いた埋め込みプレビューをそのまま表示に使う。
+    /// 「カメラが描いた絵のまま選ぶ」を優先する設定で、解像度は下がる
+    static func loadDisplayFrame(
+        from url: URL, displayTarget: Int, prefersCameraRendering: Bool = false
+    ) throws -> DisplayFrame {
         let clock = ContinuousClock()
         let start = clock.now
 
@@ -43,6 +48,13 @@ enum ImagePipeline {
         }
 
         let file = try DNGFile(contentsOf: url)
+
+        if prefersCameraRendering, file.largestPreview?.kind != .fullsize,
+            let camera = try? cameraRenderedFrame(
+                of: file, url: url, since: start, clock: clock)
+        {
+            return camera
+        }
 
         if let preview = file.largestPreview, preview.kind == .fullsize,
             let decoded = decodeJPEGToRGBA(
@@ -152,6 +164,28 @@ enum ImagePipeline {
             isFullResolution: false,
             sceneWidth: scene.width,
             sceneHeight: scene.height)
+    }
+
+    /// カメラが描いた最大の埋め込みプレビュー（M262: MakerNotes の 1472×976）を
+    /// そのまま表示に使う。シーン寸法は raw に合わせ、等倍要求時にフル解像へ差し替わるようにする
+    private static func cameraRenderedFrame(
+        of file: DNGFile, url: URL,
+        since start: ContinuousClock.Instant, clock: ContinuousClock
+    ) throws -> DisplayFrame {
+        guard let preview = file.largestPreview,
+            let decoded = decodeJPEGToRGBA(file.previewData(preview))
+        else { throw ImagePipelineError.undecodable("カメラの埋め込みプレビューなし") }
+        let scene = file.raw?.pixelSize
+        return DisplayFrame(
+            pixelWidth: decoded.width,
+            pixelHeight: decoded.height,
+            rgba: decoded.pixels,
+            orientation: file.orientation,
+            fileName: url.lastPathComponent,
+            decodeDuration: clock.now - start,
+            isFullResolution: false,
+            sceneWidth: scene?.width ?? decoded.width,
+            sceneHeight: scene?.height ?? decoded.height)
     }
 
     /// 単体のJPGファイル。maxPixelSize 指定時は表示用の縮小デコード。
