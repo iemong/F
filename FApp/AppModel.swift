@@ -81,7 +81,9 @@ enum DisplaySource: String, CaseIterable, Sendable {
 @MainActor
 @Observable
 final class AppModel {
-    private(set) var files: [URL] = []
+    private(set) var files: [URL] = [] {
+        didSet { libraryRevision &+= 1 }
+    }
     private(set) var currentIndex = 0
     private(set) var currentFrame: PresentedFrame?
     private(set) var statusText = ""
@@ -200,12 +202,28 @@ final class AppModel {
         currentFolder?.lastPathComponent ?? "F"
     }
     /// URL → レート（1-5、-1=除外。0/未登録=なし）。XMPサイドカーと同期
-    private(set) var ratings: [URL: Int] = [:]
+    private(set) var ratings: [URL: Int] = [:] {
+        didSet { libraryRevision &+= 1 }
+    }
     /// URL → カラーラベル（"Red"等）。XMPサイドカーと同期
-    private(set) var labels: [URL: String] = [:]
+    private(set) var labels: [URL: String] = [:] {
+        didSet { libraryRevision &+= 1 }
+    }
     /// URL → キーワード（任意名タグ、dc:subject）。XMPサイドカーと同期
-    private(set) var keywords: [URL: [String]] = [:]
-    private(set) var filter = FilterState()
+    private(set) var keywords: [URL: [String]] = [:] {
+        didSet { libraryRevision &+= 1 }
+    }
+    private(set) var filter = FilterState() {
+        didSet { libraryRevision &+= 1 }
+    }
+
+    /// 表示対象（visibleFiles）に影響する変更のたびに増える。
+    /// 観測可能な保存プロパティにしてあるので、これを読むだけで
+    /// files / ratings / labels / keywords / filter への依存登録になる
+    private(set) var libraryRevision: UInt64 = 0
+    /// visibleFiles は O(n)。グリッドはセルごとに currentURL を読むため、
+    /// 素通しだと 600セル × O(n) になって矢印キーが目に見えて詰まる
+    @ObservationIgnored private var cachedVisibleFiles: (revision: UInt64, files: [URL])?
 
     /// キーワード編集シート（Tキー）
     var isEditingKeywords = false
@@ -241,14 +259,21 @@ final class AppModel {
         LibrarySelection.shotFiles(files)
     }
 
-    /// フィルター適用後の表示・送り対象。グリッドとナビゲーションはこちらを使う
+    /// フィルター適用後の表示・送り対象。グリッドとナビゲーションはこちらを使う。
+    /// 1回の再描画で何十回も読まれるので revision 単位でキャッシュする
     var visibleFiles: [URL] {
-        LibrarySelection.visibleFiles(
+        let revision = libraryRevision // 依存登録はこの1行で足りる
+        if let cached = cachedVisibleFiles, cached.revision == revision {
+            return cached.files
+        }
+        let computed = LibrarySelection.visibleFiles(
             files,
             filter: filter,
             ratings: ratings,
             labels: labels,
             keywords: keywords)
+        cachedVisibleFiles = (revision, computed)
+        return computed
     }
 
     /// グリッド専用の表示対象。折りたたみ中は各スタックの代表写真だけを返す。

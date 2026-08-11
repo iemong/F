@@ -52,15 +52,19 @@ struct GridView: View {
                             repeating: GridItem(.flexible(), spacing: 8), count: columns),
                         spacing: 8
                     ) {
+                        // セルごとに読むと O(n) の計算が枚数分走るので、
+                        // ループの外で1回だけ求める
+                        let currentURL = model.currentURL
+                        let cellPixelSize = ThumbnailProvider.pixelSize(
+                            forCellSize: model.gridCellSize)
                         ForEach(model.gridVisibleFiles, id: \.self) { url in
                             let stack = model.stack(for: url)
                             ThumbnailCell(
                                 url: url,
-                                maxPixelSize: ThumbnailProvider.pixelSize(
-                                    forCellSize: model.gridCellSize),
-                                isSelected: url == model.currentURL
+                                maxPixelSize: cellPixelSize,
+                                isSelected: url == currentURL
                                     || model.gridSelection.contains(url),
-                                isPrimary: url == model.currentURL,
+                                isPrimary: url == currentURL,
                                 rating: model.ratings[url] ?? 0,
                                 label: model.labels[url],
                                 provider: model.thumbnails,
@@ -132,8 +136,7 @@ struct GridView: View {
     /// いま選択している写真に対応するグリッド上のセル。
     /// スタックが畳まれている場合は代表セルへ寄せる
     private var scrollTarget: URL? {
-        guard model.visibleFiles.indices.contains(model.currentIndex) else { return nil }
-        let selected = model.visibleFiles[model.currentIndex]
+        guard let selected = model.currentURL else { return nil }
         if model.gridVisibleFiles.contains(selected) { return selected }
         return model.stack(for: selected)?.representative
     }

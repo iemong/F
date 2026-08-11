@@ -163,3 +163,32 @@ ExFAT / USB のカード、DNG 624枚:
 O(n^2) へ戻して検出できることを確認済み。正常時のスイートは 0.22秒。
 
 計測手順は `.claude/skills/perf/SKILL.md`、実行は `scripts/perfcheck.sh`。
+
+### グリッド移動の遅さ（同 2026-08-11、AppCore修正後に残っていた分）
+
+AppCore を O(n) に戻した後も、**グリッドの上下左右移動だけが遅いまま**だった。
+
+原因は `AppModel.currentURL` が O(n) の `visibleFiles` を呼んでいて、
+`GridView` の `ForEach` が**セルごとに2回**それを読んでいたこと。
+
+```swift
+isSelected: url == model.currentURL || model.gridSelection.contains(url),
+isPrimary:  url == model.currentURL,
+```
+
+`visibleFiles` 単体は 1.7ms（1248件）だが、セル数ぶん掛かるので桁で効く。
+`scrollTarget` も `visibleFiles` を3回読んでいた。
+
+対処:
+
+1. **`visibleFiles` を revision 単位でキャッシュ**した。`libraryRevision` という
+   観測可能なカウンタを置き、`files` / `ratings` / `labels` / `keywords` / `filter` の
+   `didSet` で増やす。キャッシュヒット時はこのカウンタを読むだけで済み、
+   **SwiftUI の依存登録もこれ1つで成立する**（読まなくなった元プロパティの
+   依存が失われる、という @Observable の落とし穴を避けるため）。
+   `didSet` はそのプロパティへの書き込みで必ず発火し、対象はすべて値型なので
+   無効化を取りこぼす経路が構造上ない
+2. `GridView` で `currentURL` とセル寸法をループ外へ巻き上げた
+
+**教訓**: 計算量を直しても、**呼ばれる回数**が O(セル数) なら同じこと。
+「1回いくら」だけでなく「1回の再描画で何回呼ばれるか」を見る。
