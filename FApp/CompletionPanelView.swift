@@ -2,14 +2,16 @@ import AppCore
 import SwiftUI
 
 /// 選び終わった瞬間に出すパネル。
-/// このアプリを雇う理由は「選び切って手放す」ことなので、
-/// 終わりを宣言し、そのまま次の行動（書き出す / 除外を捨てる）へ渡す
+///
+/// 役割は「終わった」という事実と、その結果を示すことに限る。
+/// アプリが次の行動を指示するのではなく、数字を押すとその写真たちへ戻す
+/// （そこから先は、いつもどおりオブジェクトに対する操作をすればいい）
 struct CompletionPanelView: View {
     @Bindable var model: AppModel
     let completion: SelectionCompletion
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 34))
                 .foregroundStyle(.green)
@@ -22,50 +24,20 @@ struct CompletionPanelView: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 20) {
-                summary("残す", "\(completion.keptShots)", Color.yellow)
-                summary("除外", "\(completion.rejectedShots)", Color.red)
-                summary("全体", "\(completion.totalShots)", Color.secondary)
+            HStack(spacing: 10) {
+                result("残す", completion.keptShots, .yellow, filter: .rated)
+                result("除外", completion.rejectedShots, .red, filter: .rejected)
+                result("全体", completion.totalShots, .secondary, filter: .all)
             }
 
-            Divider().frame(width: 240)
+            Text("数字を押すと、その写真だけを表示します")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
 
-            VStack(spacing: 8) {
-                Button {
-                    model.dismissSelectionCompletion()
-                    model.beginExport()
-                } label: {
-                    Label("書き出す…", systemImage: "square.and.arrow.up")
-                        .frame(width: 200)
-                }
-                .keyboardShortcut(.defaultAction)
-
-                if completion.rejectedShots > 0 {
-                    Button {
-                        model.dismissSelectionCompletion()
-                        model.isConfirmingTrash = true
-                    } label: {
-                        Label(
-                            "除外した\(completion.rejectedShots)枚をゴミ箱へ",
-                            systemImage: "trash")
-                            .frame(width: 200)
-                    }
-                }
-
-                if model.lastExportDestination != nil {
-                    Button {
-                        model.revealLastExportDestination()
-                    } label: {
-                        Label("書き出し先を開く", systemImage: "folder")
-                            .frame(width: 200)
-                    }
-                }
-
-                Button("閉じる") { model.dismissSelectionCompletion() }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 2)
-            }
+            Button("閉じる") { model.dismissSelectionCompletion() }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .keyboardShortcut(.cancelAction)
         }
         .padding(24)
         .frame(width: 300)
@@ -77,14 +49,25 @@ struct CompletionPanelView: View {
         .shadow(radius: 24, y: 8)
     }
 
-    private func summary(_ title: String, _ value: String, _ tint: Color) -> some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.system(size: 18, weight: .semibold, design: .monospaced))
-                .foregroundStyle(tint)
-            Text(title)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+    private func result(
+        _ title: String, _ count: Int, _ tint: Color, filter: EvaluationFilter
+    ) -> some View {
+        Button {
+            model.showShots(filter)
+        } label: {
+            VStack(spacing: 3) {
+                Text("\(count)")
+                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(count == 0 ? Color.secondary : tint)
+                Text(title)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 72, height: 52)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(count == 0)
     }
 }

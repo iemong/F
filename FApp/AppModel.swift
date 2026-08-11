@@ -669,6 +669,16 @@ final class AppModel {
         }
     }
 
+    /// 完了パネルの数字から、その写真たちへ移動する。
+    /// アプリが「次はこれをしましょう」と指示するのではなく、対象へ戻すだけにする
+    func showShots(_ evaluation: EvaluationFilter) {
+        var next = FilterState()
+        next.evaluation = evaluation
+        setFilter(next)
+        viewMode = .grid
+        selectionCompletion = nil
+    }
+
     func dismissSelectionCompletion() {
         selectionCompletion = nil
     }
@@ -1363,25 +1373,30 @@ final class AppModel {
 
     // MARK: - エクスポート（⌘E）
 
-    /// scope に該当するエクスポート対象。件数プレビューにも使う。
-    /// 種別モードで隠れているファイルは対象にしない
-    func exportURLs(for scope: ExportScope) -> [URL] {
-        switch scope {
-        case .visible:
-            visibleFiles
-        case .minRating(let n):
-            typedFiles.filter { (ratings[$0] ?? 0) >= n }
-        case .label(let wanted):
-            typedFiles.filter { labels[$0] == wanted }
-        case .keyword(let wanted):
-            typedFiles.filter { keywords[$0]?.contains(wanted) ?? false }
+    /// 書き出す対象。レート付けと同じく「選ばれているもの」を対象にする。
+    /// 選択が無ければ表示中のすべて（＝フィルターの結果）。
+    /// レート・ラベル・キーワードでの絞り込みはフィルター側の仕事で、ここでは聞かない
+    var exportTargetURLs: [URL] {
+        if !gridSelection.isEmpty {
+            let selected = visibleFiles.filter { gridSelection.contains($0) }
+            if !selected.isEmpty { return selected }
         }
+        return visibleFiles
     }
 
-    /// JPEG書き出しの件数プレビュー。DNG＋JPGペアは1ショットとして数える
-    func jpegExportShotCount(for scope: ExportScope) -> Int {
+    /// 何が書き出されるのかを、押す前に言い切るための説明
+    var exportTargetDescription: String {
+        let shots = exportTargetShotCount
+        if !gridSelection.isEmpty, exportTargetURLs.count != visibleFiles.count {
+            return "選択中の \(shots) ショット"
+        }
+        return filter.isActive ? "表示中の \(shots) ショット" : "\(shots) ショット"
+    }
+
+    /// DNG＋JPGペアは1ショットとして数える
+    var exportTargetShotCount: Int {
         Set(
-            exportURLs(for: scope).map {
+            exportTargetURLs.map {
                 $0.standardizedFileURL.deletingPathExtension().path
             }
         ).count
@@ -1393,11 +1408,9 @@ final class AppModel {
     }
 
     /// 書き出し先を選ばせてコピーを開始。同名ファイルは上書きせずスキップ
-    func runExport(
-        scope: ExportScope, includeSidecars: Bool, verifyChecksum: Bool
-    ) {
+    func runExport(includeSidecars: Bool, verifyChecksum: Bool) {
         guard exportProgress == nil else { return }
-        let sources = exportURLs(for: scope)
+        let sources = exportTargetURLs
         guard !sources.isEmpty, let sourceRoot = currentFolder else { return }
 
         let panel = NSOpenPanel()
@@ -1452,9 +1465,9 @@ final class AppModel {
 
     /// 撮って出しJPEGの書き出し。カメラが描いたJPEG（ペアJPG → DNG内の原寸埋め込みJPEG）を
     /// 優先し、原寸ならバイト列を再エンコードせずに書き出す
-    func runJPEGExport(scope: ExportScope, settings: JPEGExportSettings) {
+    func runJPEGExport(settings: JPEGExportSettings) {
         guard exportProgress == nil else { return }
-        let sources = exportURLs(for: scope)
+        let sources = exportTargetURLs
         guard !sources.isEmpty, let sourceRoot = currentFolder else { return }
 
         let panel = NSOpenPanel()

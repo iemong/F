@@ -348,6 +348,7 @@ struct ContentView: View {
                 Text("すべて").tag(EvaluationFilter.all)
                 Text("未評価のみ").tag(EvaluationFilter.unrated)
                 Text("評価済みのみ").tag(EvaluationFilter.rated)
+                Text("除外のみ").tag(EvaluationFilter.rejected)
             }
             Divider()
             Picker(

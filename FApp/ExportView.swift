@@ -1,24 +1,19 @@
 import AppCore
 import SwiftUI
 
-/// ⌘E で開くエクスポートシート。対象（表示中/レート/ラベル/キーワード）を選び、
-/// 原本（DNG＋XMPサイドカー）または撮って出しJPEGを別フォルダへ書き出す
+/// ⌘E で開くエクスポートシート。
+///
+/// 「何を」書き出すかはここでは聞かない。グリッドで選んだもの（選択が無ければ
+/// 表示中のもの）が対象で、それはもう画面で答え終わっている。
+/// このシートが決めるのは出力の形だけ
 struct ExportView: View {
     @Bindable var model: AppModel
-
-    private enum ScopeChoice: Hashable {
-        case visible, rating, label, keyword
-    }
 
     private enum Format: Hashable {
         case original, jpeg
     }
 
     @State private var format: Format = .original
-    @State private var choice: ScopeChoice = .visible
-    @State private var minRating = 3
-    @State private var selectedLabel = "Red"
-    @State private var selectedKeyword = ""
     @State private var includeSidecars = true
     @State private var verifyChecksum = false
 
@@ -32,15 +27,6 @@ struct ExportView: View {
     @State private var jpegEmbedsRating = true
     @State private var jpegAllowsAppRendered = false
 
-    private var scope: ExportScope {
-        switch choice {
-        case .visible: .visible
-        case .rating: .minRating(minRating)
-        case .label: .label(selectedLabel)
-        case .keyword: .keyword(selectedKeyword)
-        }
-    }
-
     private var jpegSettings: JPEGExportSettings {
         JPEGExportSettings(
             allowsAppRendered: jpegAllowsAppRendered,
@@ -53,17 +39,16 @@ struct ExportView: View {
             keepsFolderStructure: jpegKeepsFolderStructure)
     }
 
-    private var targetCount: Int {
-        switch format {
-        case .original: model.exportURLs(for: scope).count
-        case .jpeg: model.jpegExportShotCount(for: scope)
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("書き出し")
-                .font(.headline)
+            HStack(spacing: 8) {
+                Text("書き出し")
+                    .font(.headline)
+                Spacer()
+                Text(model.exportTargetDescription)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.cyan)
+            }
 
             if let progress = model.exportProgress {
                 exportingBody(progress)
@@ -73,11 +58,6 @@ struct ExportView: View {
         }
         .padding(16)
         .frame(width: 470)
-        .onAppear {
-            if let first = model.allFolderKeywords.first {
-                selectedKeyword = first
-            }
-        }
     }
 
     private func exportingBody(_ progress: ExportProgress) -> some View {
@@ -109,10 +89,6 @@ struct ExportView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
 
-            scopeSection
-
-            Divider()
-
             switch format {
             case .original:
                 originalOptions
@@ -120,13 +96,9 @@ struct ExportView: View {
                 jpegOptions
             }
 
-            Text(
-                format == .jpeg
-                    ? "対象: \(targetCount)ショット（DNG＋JPGペアは1枚。同名は上書きせずスキップ）"
-                    : "対象: \(targetCount)件（同名ファイルは上書きせずスキップ）"
-            )
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
+            Text("同名ファイルは上書きせずスキップします。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
 
             HStack {
                 Spacer()
@@ -134,7 +106,7 @@ struct ExportView: View {
                     .keyboardShortcut(.cancelAction)
                 Button("書き出し先を選んで開始…") { start() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(targetCount == 0)
+                    .disabled(model.exportTargetShotCount == 0)
             }
         }
     }
@@ -143,51 +115,9 @@ struct ExportView: View {
         switch format {
         case .original:
             model.runExport(
-                scope: scope,
-                includeSidecars: includeSidecars,
-                verifyChecksum: verifyChecksum)
+                includeSidecars: includeSidecars, verifyChecksum: verifyChecksum)
         case .jpeg:
-            model.runJPEGExport(scope: scope, settings: jpegSettings)
-        }
-    }
-
-    private var scopeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("対象", selection: $choice) {
-                Text("表示中のファイル").tag(ScopeChoice.visible)
-                Text("レートで絞る").tag(ScopeChoice.rating)
-                Text("カラーラベルで絞る").tag(ScopeChoice.label)
-                if !model.allFolderKeywords.isEmpty {
-                    Text("キーワードで絞る").tag(ScopeChoice.keyword)
-                }
-            }
-            .pickerStyle(.radioGroup)
-
-            switch choice {
-            case .visible:
-                EmptyView()
-            case .rating:
-                Picker("レート", selection: $minRating) {
-                    ForEach(1 ..< 6) { n in
-                        Text("★\(n) 以上").tag(n)
-                    }
-                }
-                .frame(width: 200)
-            case .label:
-                Picker("ラベル", selection: $selectedLabel) {
-                    ForEach(ColorLabel.all, id: \.value) { item in
-                        Text("● \(LabelColorStyle.displayName(item.value))").tag(item.value)
-                    }
-                }
-                .frame(width: 200)
-            case .keyword:
-                Picker("キーワード", selection: $selectedKeyword) {
-                    ForEach(model.allFolderKeywords, id: \.self) { keyword in
-                        Text("#\(keyword)").tag(keyword)
-                    }
-                }
-                .frame(width: 200)
-            }
+            model.runJPEGExport(settings: jpegSettings)
         }
     }
 

@@ -51,6 +51,15 @@ struct LibrarySelectionTests {
         #expect(visible == [dng])
     }
 
+    @Test func 除外のみに絞れる() {
+        let kept = URL(fileURLWithPath: "/shoot/keep.DNG")
+        let files = [dng, kept, other]
+        let visible = LibrarySelection.visibleFiles(
+            files, mode: .dng, filter: FilterState(evaluation: .rejected),
+            ratings: [dng: -1, kept: 4, other: 0], labels: [:], keywords: [:])
+        #expect(visible == [dng])
+    }
+
     @Test func 進捗ではDNGとJPGを1ショットとして数える() {
         let progress = LibrarySelection.selectionProgress(
             [dng, jpg, other], mode: .both, ratings: [jpg: 5])

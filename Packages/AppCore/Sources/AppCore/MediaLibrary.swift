@@ -27,6 +27,8 @@ public enum EvaluationFilter: String, CaseIterable, Sendable {
     case all
     case unrated
     case rated
+    /// 除外(✕)を付けたものだけ。選び終わった後に「捨てる分」を見るために使う
+    case rejected
 }
 
 public struct FilterState: Equatable, Sendable {
@@ -84,6 +86,7 @@ public enum LibrarySelection {
             let rating = ratings[url] ?? 0
             if filter.evaluation == .unrated, rating != 0 { return false }
             if filter.evaluation == .rated, rating == 0 { return false }
+            if filter.evaluation == .rejected, rating != -1 { return false }
             if filter.hideRejected, rating == -1 { return false }
             if filter.minRating > 0, rating < filter.minRating { return false }
             if let wanted = filter.label, labels[url] != wanted { return false }
