@@ -106,6 +106,25 @@ app が全部をオーケストレーションする（`AppModel` が中心）�
 - AppCore は一時ディレクトリを使い、列挙・選択・ペア・ゴミ箱・書き出しを実ファイルで検証する
 - 正解データ採取には rawpy(libraw)を使う（scratchpadにvenvを作る）
 
+### 対話の応答性を計測するタイミング（`/perf` skill）
+
+機能が正しくても遅ければ回帰。以下のときは**必ず**計測する。
+
+1. **「遅い」「もっさり」「キー送りが詰まる」と言われたとき**
+   まず `scripts/perfcheck.sh guard`（数秒）。ここで落ちれば計算量が原因で確定する。
+   通ったらI/O・デコード・描画のどれかなので、skillの切り分け表に従う
+2. **`LibrarySelection` / `FolderProgress` を変更したとき**
+   一覧・進捗・フィルタはステータスバーとグリッドから再描画のたびに呼ばれる
+3. **「再描画のたびに呼ばれる」computed property を足したとき**
+   `PerformanceGuardTests` にもケースを足す。CIで守れるのはここまで
+4. **`ImagePipeline` / `DecodeKit` の経路を変えたとき**
+   `--folder <dir> --autotest` を回して `scripts/perfcheck.sh summarize <log>`
+5. **リリース前**
+   実機カード（数百枚規模）で1回。samples/ の21枚では規模由来の問題が出ない
+
+`--autotest` は**ウィンドウが隠れると present が落ちて止まる**（macOSの仕様）。
+そのためCIには持ち込めず、CIで守れるのは AppCore の計算量まで。
+
 ## リリース
 
 `F.xcodeproj` の pbxproj は**手書き**（objectVersion 77 / FileSystemSynchronizedRootGroup）。
