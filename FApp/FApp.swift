@@ -233,6 +233,10 @@ struct ContentView: View {
             model.handleRatingKey(press.characters)
             return .handled
         }
+        .onKeyPress(keys: ["j"]) { _ in
+            model.toggleDisplaySource()
+            return .handled
+        }
         .onKeyPress(keys: ["t"]) { _ in
             model.beginKeywordEditing()
             return .handled
@@ -303,20 +307,6 @@ struct ContentView: View {
                     Label("SDカード", systemImage: "sdcard")
                 }
                 .help("SDカード / 外部ボリュームを開く")
-            }
-            ToolbarItem {
-                Picker(
-                    "種別",
-                    selection: Binding(
-                        get: { model.fileTypeMode },
-                        set: { model.setFileTypeMode($0) })
-                ) {
-                    ForEach(FileTypeMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .help("表示するファイル種別（DNG / JPG / 両方）")
             }
             ToolbarItem {
                 filterMenu
@@ -518,6 +508,18 @@ struct ContentView: View {
             if !model.zoomText.isEmpty {
                 Text(model.zoomText)
                     .foregroundStyle(.cyan)
+            }
+            if !model.displaySourceText.isEmpty {
+                Text(model.displaySourceText)
+                    .foregroundStyle(
+                        model.displaySource == .cameraJPEG ? .white : .orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        (model.displaySource == .cameraJPEG
+                            ? Color.white.opacity(0.16) : Color.orange.opacity(0.22)),
+                        in: RoundedRectangle(cornerRadius: 4))
+                    .help("今見ている絵のソース（J で切替）")
             }
             if model.viewMode == .single, !model.latencyText.isEmpty {
                 Text(model.latencyText)

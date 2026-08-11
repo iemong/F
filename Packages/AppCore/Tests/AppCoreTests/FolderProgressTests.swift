@@ -179,7 +179,6 @@ struct FolderProgressTests {
         let dng3 = base.appendingPathComponent("L3.DNG")
         let completion = LibrarySelection.completion(
             [dng1, jpg1, dng2, dng3],
-            mode: .both,
             ratings: [dng1: 4, jpg1: 4, dng2: -1, dng3: 0],
             folderName: "100LEICA")
         // DNG+JPGペアは1ショット

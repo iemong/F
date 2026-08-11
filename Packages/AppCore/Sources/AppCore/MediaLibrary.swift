@@ -9,19 +9,6 @@ extension URL {
     }
 }
 
-public enum FileTypeMode: String, CaseIterable, Sendable {
-    case dng
-    case jpg
-    case both
-
-    public func matches(_ url: URL) -> Bool {
-        switch self {
-        case .dng: !url.isJPEGFile
-        case .jpg: url.isJPEGFile
-        case .both: true
-        }
-    }
-}
 
 public enum EvaluationFilter: String, CaseIterable, Sendable {
     case all
@@ -68,19 +55,33 @@ public struct SelectionProgress: Equatable, Sendable {
 }
 
 public enum LibrarySelection {
-    public static func typedFiles(_ files: [URL], mode: FileTypeMode) -> [URL] {
-        mode == .both ? files : files.filter { mode.matches($0) }
+    /// 1ショット1件の一覧。同名の DNG+JPG ペアは1つにまとめ、DNG を代表にする
+    /// （レート/XMP/進捗/書き出しは元々ショット単位で動いており、一覧だけがファイル単位だった）。
+    /// 元の並び順は保つ
+    public static func shotFiles(_ files: [URL]) -> [URL] {
+        var representatives: [String: URL] = [:]
+        var order: [String] = []
+        for url in files {
+            let key = url.deletingPathExtension().path
+            if let existing = representatives[key] {
+                // DNG を代表にする。JPGしか無ければ JPG が代表のまま
+                if existing.isJPEGFile, !url.isJPEGFile { representatives[key] = url }
+            } else {
+                representatives[key] = url
+                order.append(key)
+            }
+        }
+        return order.compactMap { representatives[$0] }
     }
 
     public static func visibleFiles(
         _ files: [URL],
-        mode: FileTypeMode,
         filter: FilterState,
         ratings: [URL: Int],
         labels: [URL: String],
         keywords: [URL: [String]]
     ) -> [URL] {
-        let typed = typedFiles(files, mode: mode)
+        let typed = shotFiles(files)
         guard filter.isActive else { return typed }
         return typed.filter { url in
             let rating = ratings[url] ?? 0
@@ -106,13 +107,12 @@ public enum LibrarySelection {
 
     /// DNG/JPGペアを同じbasenameの1ショットとして数えた選別進捗。
     public static func selectionProgress(
-        _ files: [URL], mode: FileTypeMode, ratings: [URL: Int]
+        _ files: [URL], ratings: [URL: Int]
     ) -> SelectionProgress {
-        let shots = Dictionary(grouping: typedFiles(files, mode: mode)) {
-            $0.deletingPathExtension()
-        }
-        let evaluated = shots.values.count { members in
-            members.contains { (ratings[$0] ?? 0) != 0 }
+        let shots = shotFiles(files)
+        let evaluated = shots.count { representative in
+            pairedURLs(of: representative, in: files)
+                .contains { (ratings[$0] ?? 0) != 0 }
         }
         return SelectionProgress(evaluated: evaluated, total: shots.count)
     }

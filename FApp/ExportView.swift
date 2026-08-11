@@ -178,7 +178,10 @@ struct ExportView: View {
             Toggle("レートを★としてJPEGへ埋め込む", isOn: $jpegEmbedsRating)
             Toggle("サブフォルダ構造を維持する", isOn: $jpegKeepsFolderStructure)
             Toggle("カメラJPEGが無い写真はFの描画で書き出す（M262でペアJPG無し）", isOn: $jpegAllowsAppRendered)
-            Text("オフのままなら、カメラが描いた絵だけを書き出します。")
+            Text(
+                "オフのままなら、カメラが描いた絵だけを書き出します。"
+                    + "オンにすると raw をデコードした絵になるため、カメラの絵作り"
+                    + "（白黒設定など）は反映されません。件数は完了時に報告します。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }

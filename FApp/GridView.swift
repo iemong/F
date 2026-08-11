@@ -117,7 +117,7 @@ struct GridView: View {
                     Text(
                         model.filter.isActive
                             ? "フィルター条件に合うファイルがありません"
-                            : "\(model.fileTypeMode.displayName)のファイルがありません（ツールバーで種別を切替）"
+                            : "写真がありません"
                     )
                     .foregroundStyle(.secondary)
                 }

@@ -15,8 +15,7 @@ struct FilmstripView: View {
                             isCurrent: index == model.currentIndex,
                             rating: model.ratings[url] ?? 0,
                             label: model.labels[url],
-                            typeBadge: model.fileTypeMode == .both
-                                ? url.pathExtension.uppercased() : nil,
+                            typeBadge: nil,
                             provider: model.thumbnails
                         )
                         .id(url)

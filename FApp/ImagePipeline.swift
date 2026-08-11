@@ -33,9 +33,10 @@ enum ImagePipelineError: Error {
 enum ImagePipeline {
     /// 表示用フレーム。displayTarget は縮小デコードの目標長辺px（最大スクリーンの長辺）。
     /// 縮小しても scene 寸法は原寸のままなので、等倍表示や差し替えの座標系は変わらない
-    /// prefersCameraRendering: 原寸JPEGを持たない機種（M262）で、raw を自前デコードせず
-    /// カメラが描いた埋め込みプレビューをそのまま表示に使う。
-    /// 「カメラが描いた絵のまま選ぶ」を優先する設定で、解像度は下がる
+    /// prefersCameraRendering: カメラが描いた絵（埋め込みプレビュー）を表示に使う。
+    /// M262 では raw の自前デコード(233ms)ではなく埋め込みプレビュー(6〜20ms)になり、
+    /// グリッド・速報と同じ絵になるので切り替わりが起きない。解像度は 1472×976 に下がる。
+    /// Q3 は原寸級JPEGを持つので、この指定に関わらず常にカメラの絵
     static func loadDisplayFrame(
         from url: URL, displayTarget: Int, prefersCameraRendering: Bool = false
     ) throws -> DisplayFrame {
@@ -92,7 +93,9 @@ enum ImagePipeline {
 
     /// 100%等倍用のフル解像度フレーム。
     /// 原寸級JPEGを持つ機種(Q3)は通常経路と同一、M262はフルデモザイクを遅延実行
-    static func loadFullResolutionFrame(from url: URL) throws -> DisplayFrame {
+    static func loadFullResolutionFrame(
+        from url: URL, prefersCameraRendering: Bool = false
+    ) throws -> DisplayFrame {
         let clock = ContinuousClock()
         let start = clock.now
 
@@ -101,6 +104,15 @@ enum ImagePipeline {
         }
 
         let file = try DNGFile(contentsOf: url)
+
+        // カメラの絵で見ている最中に等倍へ入っても、勝手にFのデコードへ化けない。
+        // 原寸のカメラJPEGを持たない機種では、拡大でも埋め込みプレビューを使う
+        if prefersCameraRendering, file.largestPreview?.kind != .fullsize,
+            let camera = try? cameraRenderedFrame(
+                of: file, url: url, since: start, clock: clock)
+        {
+            return camera
+        }
 
         if let preview = file.largestPreview, preview.kind == .fullsize,
             let decoded = decodeJPEGToRGBA(file.previewData(preview))
@@ -167,7 +179,12 @@ enum ImagePipeline {
     }
 
     /// カメラが描いた最大の埋め込みプレビュー（M262: MakerNotes の 1472×976）を
-    /// そのまま表示に使う。シーン寸法は raw に合わせ、等倍要求時にフル解像へ差し替わるようにする
+    /// そのまま表示に使う。
+    ///
+    /// シーン寸法は raw ではなくプレビュー自身の寸法にする。このソースにはこれ以上の
+    /// 画素が存在しないので、等倍(Z)は「持っている画素を1:1で見る」意味になり、
+    /// 実体の無い倍率へ引き伸ばさない。isFullResolution も true にして、
+    /// 「もっと良いものを取りに行く」処理（ensureFullResolution）を発火させない
     private static func cameraRenderedFrame(
         of file: DNGFile, url: URL,
         since start: ContinuousClock.Instant, clock: ContinuousClock
@@ -175,7 +192,6 @@ enum ImagePipeline {
         guard let preview = file.largestPreview,
             let decoded = decodeJPEGToRGBA(file.previewData(preview))
         else { throw ImagePipelineError.undecodable("カメラの埋め込みプレビューなし") }
-        let scene = file.raw?.pixelSize
         return DisplayFrame(
             pixelWidth: decoded.width,
             pixelHeight: decoded.height,
@@ -183,9 +199,9 @@ enum ImagePipeline {
             orientation: file.orientation,
             fileName: url.lastPathComponent,
             decodeDuration: clock.now - start,
-            isFullResolution: false,
-            sceneWidth: scene?.width ?? decoded.width,
-            sceneHeight: scene?.height ?? decoded.height)
+            isFullResolution: true,
+            sceneWidth: decoded.width,
+            sceneHeight: decoded.height)
     }
 
     /// 単体のJPGファイル。maxPixelSize 指定時は表示用の縮小デコード。

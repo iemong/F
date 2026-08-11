@@ -43,6 +43,7 @@ enum ShortcutGuide {
                 ShortcutHint(key: "1–5", action: "レート"),
                 ShortcutHint(key: "X", action: "除外"),
                 ShortcutHint(key: "Z", action: "等倍"),
+                ShortcutHint(key: "J", action: "JPG / DNG"),
                 ShortcutHint(key: "G", action: "グリッド"),
                 ShortcutHint(key: "U", action: "次の未評価"),
                 ShortcutHint(key: "?", action: "ヘルプ"),
@@ -79,6 +80,7 @@ enum ShortcutGuide {
             ShortcutHint(key: "⌘Z / ⇧⌘Z", action: "変更を取り消す / やり直す"),
         ]),
         ("表示とファイル", [
+            ShortcutHint(key: "J", action: "カメラのJPG / Fのデコード(DNG)を切替"),
             ShortcutHint(key: "I", action: "撮影情報を切替"),
             ShortcutHint(key: "F", action: "フィルムストリップを切替"),
             ShortcutHint(key: "⌘+ / ⌘−", action: "サムネイルサイズを変更"),
@@ -178,12 +180,11 @@ struct SettingsView: View {
             }
             Section("表示") {
                 Toggle("下部にショートカットを表示", isOn: $model.showShortcutBar)
-                Toggle("カメラが描いた絵で表示する", isOn: $model.prefersCameraRendering)
                 Text(
-                    "M262のように原寸JPEGを持たない機種で、Fが自前でデコードした絵ではなく"
-                        + "カメラが描いた埋め込みプレビュー（1472×976）をそのまま表示します。"
-                        + "解像度は下がりますが、選ぶ対象がカメラの絵になります。"
-                        + "Q3は常にカメラのJPEGです。等倍（Z）は従来どおりフル解像度です。"
+                    "1枚表示では J キーで、カメラが描いた絵（JPG）と F のデコード（DNG）を"
+                        + "切り替えられます。既定はカメラの絵で、グリッドと同じ絵のまま開くので"
+                        + "切り替わりが起きません。DNG は色情報と解像度が増えますが、"
+                        + "カメラの絵作り（白黒設定など）は反映されません。"
                 )
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)

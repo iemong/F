@@ -39,13 +39,22 @@ enum ColorLabel {
     ]
 }
 
-extension FileTypeMode {
+/// 1枚表示で何を見ているか。同じショットを別のソースで見る（J キーで切替）
+enum DisplaySource: String, CaseIterable, Sendable {
+    /// カメラが描いた絵。ペアの .JPG があればそれ（原寸）、無ければDNG内の埋め込みプレビュー
+    case cameraJPEG
+    /// F が raw をデコードした絵。カラー・高解像度だがカメラの絵ではない
+    case decodedDNG
+
     var displayName: String {
         switch self {
-        case .dng: "DNG"
-        case .jpg: "JPG"
-        case .both: "両方"
+        case .cameraJPEG: "JPG"
+        case .decodedDNG: "DNG"
         }
+    }
+
+    var toggled: DisplaySource {
+        self == .cameraJPEG ? .decodedDNG : .cameraJPEG
     }
 }
 
@@ -116,21 +125,33 @@ final class AppModel {
             scheduleQualityAnalysis()
         }
     }
-    /// 表示するファイル種別（UserDefaultsに永続化、既定はDNGのみ）。
-    /// 変更は setFileTypeMode 経由（選択位置の引き継ぎがあるため）
-    private(set) var fileTypeMode: FileTypeMode = .dng {
+    /// 1枚表示で見ているソース（UserDefaultsに永続化）。
+    /// 既定はカメラが描いた絵 — 速く、グリッドと同じ絵で、切り替わりが起きない
+    private(set) var displaySource: DisplaySource = .cameraJPEG {
         didSet {
-            UserDefaults.standard.set(fileTypeMode.rawValue, forKey: "fileTypeMode")
+            UserDefaults.standard.set(displaySource.rawValue, forKey: "displaySource")
         }
     }
-    /// 原寸JPEGを持たない機種（M262）で、raw の自前デコードではなく
-    /// カメラが描いた埋め込みプレビューを表示に使う（既定は無効＝高精細を優先）
-    var prefersCameraRendering = false {
-        didSet {
-            UserDefaults.standard.set(prefersCameraRendering, forKey: "prefersCameraRendering")
-            guard oldValue != prefersCameraRendering else { return }
-            rebuildFramesForRenderingChange()
+    /// 表示にカメラが描いた絵を使うか。displaySource から導出する
+    var prefersCameraRendering: Bool { displaySource == .cameraJPEG }
+
+    /// 1枚表示のソースを切り替える（J）。デコード結果の意味が変わるのでフレームを作り直す
+    func toggleDisplaySource() {
+        guard viewMode != .grid else {
+            statusText = "ソースの切替は1枚表示で行えます"
+            return
         }
+        displaySource = displaySource.toggled
+        statusText =
+            displaySource == .cameraJPEG
+            ? "カメラが描いた絵（JPG）" : "Fのデコード（DNG）"
+        rebuildFramesForRenderingChange()
+    }
+
+    /// ステータスバーに出す「今どちらの絵を見ているか」
+    var displaySourceText: String {
+        guard viewMode == .single, currentFrame != nil else { return "" }
+        return displaySource.displayName
     }
     private(set) var currentFolder: URL?
     /// マウント中のSDカード等（NSWorkspaceの通知で更新）
@@ -194,16 +215,16 @@ final class AppModel {
     @ObservationIgnored private var qualityAnalysisTask: Task<Void, Never>?
     @ObservationIgnored private var qualityAnalysisGeneration = 0
 
-    /// ファイル種別モード適用後の全ファイル。「全n件」表示やエクスポート対象の基底
+    /// 1ショット1件の全リスト（同名のDNG+JPGペアはDNGを代表に1件）。
+    /// 「全n件」表示やエクスポート対象の基底
     var typedFiles: [URL] {
-        LibrarySelection.typedFiles(files, mode: fileTypeMode)
+        LibrarySelection.shotFiles(files)
     }
 
-    /// 種別モード+フィルター適用後の表示・送り対象。グリッドとナビゲーションはこちらを使う
+    /// フィルター適用後の表示・送り対象。グリッドとナビゲーションはこちらを使う
     var visibleFiles: [URL] {
         LibrarySelection.visibleFiles(
             files,
-            mode: fileTypeMode,
             filter: filter,
             ratings: ratings,
             labels: labels,
@@ -253,7 +274,7 @@ final class AppModel {
 
     var selectionProgressText: String {
         let progress = LibrarySelection.selectionProgress(
-            files, mode: fileTypeMode, ratings: ratings)
+            files, ratings: ratings)
         guard progress.total > 0 else { return "" }
         return "選別済み \(progress.evaluated) / \(progress.total)"
     }
@@ -347,7 +368,7 @@ final class AppModel {
         var candidateFilter = filter
         candidateFilter.evaluation = .unrated
         let candidates = LibrarySelection.visibleFiles(
-            files, mode: fileTypeMode, filter: candidateFilter, ratings: ratings,
+            files, filter: candidateFilter, ratings: ratings,
             labels: labels, keywords: keywords)
         guard !candidates.isEmpty else {
             statusText = "未評価の写真はありません"
@@ -363,19 +384,6 @@ final class AppModel {
         currentIndex = candidates.firstIndex(of: destination) ?? 0
         statusText = ""
         if viewMode == .single { loadCurrent() }
-    }
-
-    /// ファイル種別モードの切替。選択中のファイルが消える場合は
-    /// 同basenameのペア相手（DNG⇔JPG）へ選択を引き継ぐ
-    func setFileTypeMode(_ mode: FileTypeMode) {
-        guard mode != fileTypeMode else { return }
-        let selected = currentURL
-        fileTypeMode = mode
-        reselect(previous: selected)
-        scheduleStackAnalysis()
-        scheduleQualityAnalysis()
-        // 種別が変わるとショット総数が変わるので積み残しを数え直す
-        updateFolderProgress(announcesCompletion: false)
     }
 
     /// 表示対象リストが変わった後（フィルター/種別切替）の選択位置の整合
@@ -466,10 +474,6 @@ final class AppModel {
         refreshRemovableVolumes()
         observeVolumeChanges()
         loadFolderProgress()
-        if UserDefaults.standard.object(forKey: "prefersCameraRendering") != nil {
-            prefersCameraRendering = UserDefaults.standard.bool(
-                forKey: "prefersCameraRendering")
-        }
         let savedCellSize = UserDefaults.standard.double(forKey: "gridCellSize")
         if savedCellSize >= 120 { gridCellSize = savedCellSize }
         showInfoPanel = UserDefaults.standard.bool(forKey: "showInfoPanel")
@@ -490,10 +494,10 @@ final class AppModel {
             analyzeTechnicalQuality = UserDefaults.standard.bool(
                 forKey: "analyzeTechnicalQuality")
         }
-        if let saved = UserDefaults.standard.string(forKey: "fileTypeMode"),
-            let mode = FileTypeMode(rawValue: saved)
+        if let saved = UserDefaults.standard.string(forKey: "displaySource"),
+            let source = DisplaySource(rawValue: saved)
         {
-            fileTypeMode = mode
+            displaySource = source
         }
 
         let arguments = CommandLine.arguments
@@ -643,7 +647,7 @@ final class AppModel {
     private func updateFolderProgress(announcesCompletion: Bool) {
         guard let folder = currentFolder else { return }
         let progress = LibrarySelection.selectionProgress(
-            files, mode: fileTypeMode, ratings: ratings)
+            files, ratings: ratings)
         folderProgress = FolderProgressStore.upserted(
             FolderProgress(url: folder, progress: progress, lastOpened: Date()),
             into: folderProgress)
@@ -657,7 +661,7 @@ final class AppModel {
         case .announce:
             announcedCompletionFolder = folder
             selectionCompletion = LibrarySelection.completion(
-                files, mode: fileTypeMode, ratings: ratings,
+                files, ratings: ratings,
                 folderName: folder.lastPathComponent)
         case .markSilently:
             announcedCompletionFolder = folder
@@ -1098,7 +1102,8 @@ final class AppModel {
                         for: FrameKey(url: url, full: fullResolution),
                         loader: {
                             let cpu = try fullResolution
-                                ? ImagePipeline.loadFullResolutionFrame(from: url)
+                                ? ImagePipeline.loadFullResolutionFrame(
+                                    from: url, prefersCameraRendering: cameraRendering)
                                 : ImagePipeline.loadDisplayFrame(
                                     from: url, displayTarget: targetPixels,
                                     prefersCameraRendering: cameraRendering)
@@ -1126,11 +1131,13 @@ final class AppModel {
         else { return }
         let requested = generation
         let cache = cache
+        let cameraRendering = prefersCameraRendering
         Task { [weak self] in
             guard
                 let frame = try? await cache.value(for: FrameKey(url: url, full: true), loader: {
                     try Task.checkCancellation()
-                    let cpu = try ImagePipeline.loadFullResolutionFrame(from: url)
+                    let cpu = try ImagePipeline.loadFullResolutionFrame(
+                        from: url, prefersCameraRendering: cameraRendering)
                     return try TextureFactory.makeFrame(from: cpu)
                 })
             else { return }
@@ -1718,8 +1725,9 @@ final class AppModel {
         }
 
         // キャッシュミスなら埋め込みプレビューを速報表示（本デコード完了時に差し替え）。
-        // JPGは埋め込みプレビューが極小サムネしかないため対象外
-        guard !url.isJPEGFile else { return }
+        // JPGは埋め込みプレビューが極小サムネしかないため対象外。
+        // カメラの絵で見ているときは本デコード自体がそのプレビューなので、速報を出す意味がない
+        guard !url.isJPEGFile, !prefersCameraRendering else { return }
         Task.detached(priority: .userInitiated) { [weak self] in
             guard await cache.peek(FrameKey(url: url, full: false)) == nil,
                 let cpu = try? ImagePipeline.loadProvisionalFrame(from: url),

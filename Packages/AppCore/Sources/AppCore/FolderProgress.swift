@@ -143,14 +143,13 @@ public struct SelectionCompletion: Sendable, Equatable {
 extension LibrarySelection {
     /// 完了パネル用の内訳。ショット単位（DNG/JPGペアは1つ）で数える
     public static func completion(
-        _ files: [URL], mode: FileTypeMode, ratings: [URL: Int], folderName: String
+        _ files: [URL], ratings: [URL: Int], folderName: String
     ) -> SelectionCompletion {
-        let shots = Dictionary(grouping: typedFiles(files, mode: mode)) {
-            $0.deletingPathExtension()
-        }
+        let shots = shotFiles(files)
         var kept = 0
         var rejected = 0
-        for members in shots.values {
+        for representative in shots {
+            let members = pairedURLs(of: representative, in: files)
             let rating = members.compactMap { ratings[$0] }.first { $0 != 0 } ?? 0
             if rating == -1 {
                 rejected += 1
