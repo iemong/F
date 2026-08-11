@@ -145,12 +145,19 @@ extension LibrarySelection {
     public static func completion(
         _ files: [URL], ratings: [URL: Int], folderName: String
     ) -> SelectionCompletion {
-        let shots = shotFiles(files)
+        // selectionProgress と同じく O(n) で数える
+        var ratingByShot: [String: Int] = [:]
+        ratingByShot.reserveCapacity(files.count)
+        for url in files {
+            let key = shotKey(url)
+            let rating = ratings[url] ?? 0
+            if ratingByShot[key] == nil || (ratingByShot[key] == 0 && rating != 0) {
+                ratingByShot[key] = rating
+            }
+        }
         var kept = 0
         var rejected = 0
-        for representative in shots {
-            let members = pairedURLs(of: representative, in: files)
-            let rating = members.compactMap { ratings[$0] }.first { $0 != 0 } ?? 0
+        for rating in ratingByShot.values {
             if rating == -1 {
                 rejected += 1
             } else if rating >= 1 {
@@ -159,7 +166,7 @@ extension LibrarySelection {
         }
         return SelectionCompletion(
             folderName: folderName,
-            totalShots: shots.count,
+            totalShots: ratingByShot.count,
             keptShots: kept,
             rejectedShots: rejected)
     }

@@ -89,7 +89,11 @@ app が全部をオーケストレーションする（`AppModel` が中心）�
 - **Swift 6 strict concurrency**。Sendable警告は握りつぶさず設計で解決する。
   不変利用の MTLTexture/CGImage は生成後不変の契約下で `@unchecked Sendable`
 - 性能は計測で判定する（推測で最適化しない）。os_signpost は subsystem `F.App` / `F.DecodeKit`。
-  数値目標と実測は docs/performance.md
+  数値目標と実測は docs/performance.md。**対話の応答性は機能と同格**で、
+  `selectionProgress` / `visibleFiles` / `shotFiles` のような「再描画のたびに呼ばれる」経路は
+  計算量を落とさないこと（O(n^2)にしてキー送りが1秒かかる回帰を出した実績あり）。
+  CIの `PerformanceGuardTests` が n と 2n の伸び方で守る。計測は `/perf` skill と
+  `scripts/perfcheck.sh`
 - ホットループでは mutable var のクロージャキャプチャを避ける（ボックス化で約2倍遅くなった実績）。
   inout引数の静的関数に置く
 
