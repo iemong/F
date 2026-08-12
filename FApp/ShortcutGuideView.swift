@@ -34,6 +34,7 @@ enum ShortcutGuide {
                 ShortcutHint(key: "↩ / Space", action: "開く"),
                 ShortcutHint(key: "1–5", action: "レート"),
                 ShortcutHint(key: "X", action: "除外"),
+                ShortcutHint(key: "[ ]", action: "場面移動"),
                 ShortcutHint(key: "U", action: "次の未評価"),
                 ShortcutHint(key: "?", action: "ヘルプ"),
             ]
@@ -79,6 +80,7 @@ enum ShortcutGuide {
             ShortcutHint(key: "X", action: "除外を切替"),
             ShortcutHint(key: "6–9", action: "カラーラベルを切替"),
             ShortcutHint(key: "T", action: "キーワードを編集"),
+            ShortcutHint(key: "[ / ]", action: "前後の場面へ移動"),
             ShortcutHint(key: "U", action: "次の未評価へ移動"),
             ShortcutHint(key: "⌘Z / ⇧⌘Z", action: "変更を取り消す / やり直す"),
         ]),

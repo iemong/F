@@ -47,50 +47,30 @@ struct GridView: View {
             let columns = max(1, Int(geometry.size.width / max(120, model.gridCellSize)))
             ScrollViewReader { proxy in
                 ScrollView {
+                    // セルごとに読むと O(n) の計算が枚数分走るので、ループの外で1回だけ求める
+                    let currentURL = model.currentURL
+                    let cellPixelSize = ThumbnailProvider.pixelSize(
+                        forCellSize: model.gridCellSize)
                     LazyVGrid(
                         columns: Array(
                             repeating: GridItem(.flexible(), spacing: 8), count: columns),
-                        spacing: 8
+                        spacing: 8,
+                        pinnedViews: [.sectionHeaders]
                     ) {
-                        // セルごとに読むと O(n) の計算が枚数分走るので、
-                        // ループの外で1回だけ求める
-                        let currentURL = model.currentURL
-                        let cellPixelSize = ThumbnailProvider.pixelSize(
-                            forCellSize: model.gridCellSize)
-                        ForEach(model.gridVisibleFiles, id: \.self) { url in
-                            let stack = model.stack(for: url)
-                            ThumbnailCell(
-                                url: url,
-                                maxPixelSize: cellPixelSize,
-                                isSelected: url == currentURL
-                                    || model.gridSelection.contains(url),
-                                isPrimary: url == currentURL,
-                                rating: model.ratings[url] ?? 0,
-                                label: model.labels[url],
-                                provider: model.thumbnails,
-                                stackCount: stack?.members.count ?? 0,
-                                stackExpanded: stack.map {
-                                    model.expandedStackIDs.contains($0.id)
-                                } ?? false,
-                                quality: model.qualityByURL[url],
-                                qualityRank: model.qualityRank(for: url, in: stack),
-                                onToggleStack: { model.toggleStack(containing: url) },
-                                onCompareStack: {
-                                    if let stack { model.beginComparison(with: stack.members) }
+                        ForEach(Array(model.gridSections.enumerated()), id: \.offset) {
+                            _, section in
+                            Section {
+                                sectionCells(
+                                    section.files,
+                                    currentURL: currentURL,
+                                    cellPixelSize: cellPixelSize)
+                            } header: {
+                                if let scene = section.scene {
+                                    SceneHeaderView(
+                                        scene: scene,
+                                        progress: model.sceneProgress(scene),
+                                        isComplete: model.isSceneComplete(scene))
                                 }
-                            )
-                            .id(url)
-                            .onTapGesture(count: 2) {
-                                model.selectGridItem(url, command: false, shift: false)
-                                model.openSelected()
-                            }
-                            .onTapGesture {
-                                let modifiers = NSEvent.modifierFlags
-                                    .intersection(.deviceIndependentFlagsMask)
-                                model.selectGridItem(
-                                    url,
-                                    command: modifiers.contains(.command),
-                                    shift: modifiers.contains(.shift))
                             }
                         }
                     }
@@ -131,6 +111,48 @@ struct GridView: View {
             }
         }
         .background(Color.black)
+    }
+
+    /// 1区画ぶんのセル。ForEach の中身は場面で分けても変わらない
+    @ViewBuilder
+    private func sectionCells(
+        _ files: [URL], currentURL: URL?, cellPixelSize: Int
+    ) -> some View {
+        ForEach(files, id: \.self) { url in
+            let stack = model.stack(for: url)
+            ThumbnailCell(
+                url: url,
+                maxPixelSize: cellPixelSize,
+                isSelected: url == currentURL || model.gridSelection.contains(url),
+                isPrimary: url == currentURL,
+                rating: model.ratings[url] ?? 0,
+                label: model.labels[url],
+                provider: model.thumbnails,
+                stackCount: stack?.members.count ?? 0,
+                stackExpanded: stack.map {
+                    model.expandedStackIDs.contains($0.id)
+                } ?? false,
+                quality: model.qualityByURL[url],
+                qualityRank: model.qualityRank(for: url, in: stack),
+                onToggleStack: { model.toggleStack(containing: url) },
+                onCompareStack: {
+                    if let stack { model.beginComparison(with: stack.members) }
+                }
+            )
+            .id(url)
+            .onTapGesture(count: 2) {
+                model.selectGridItem(url, command: false, shift: false)
+                model.openSelected()
+            }
+            .onTapGesture {
+                let modifiers = NSEvent.modifierFlags
+                    .intersection(.deviceIndependentFlagsMask)
+                model.selectGridItem(
+                    url,
+                    command: modifiers.contains(.command),
+                    shift: modifiers.contains(.shift))
+            }
+        }
     }
 
     /// いま選択している写真に対応するグリッド上のセル。
@@ -186,9 +208,12 @@ struct ThumbnailCell: View {
 
     @State private var thumbnail: ThumbImage?
 
+    /// セルの角丸。中身のクリップと選択枠で必ず同じ値を使う
+    private static let cornerRadius: CGFloat = 6
+
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            Rectangle()
+            RoundedRectangle(cornerRadius: Self.cornerRadius)
                 .fill(Color(white: 0.12))
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
@@ -200,7 +225,7 @@ struct ThumbnailCell: View {
                             .padding(4)
                     }
                 }
-                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
 
             HStack(spacing: 6) {
                 if let label {
@@ -226,7 +251,7 @@ struct ThumbnailCell: View {
             .padding(4)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 4)
+            RoundedRectangle(cornerRadius: Self.cornerRadius)
                 .stroke(
                     isSelected ? (isPrimary ? Color.accentColor : .cyan) : .clear,
                     lineWidth: isPrimary ? 3 : 2)
@@ -338,5 +363,65 @@ struct QualityBadgeView: View {
                 .monospacedDigit()
         }
         .help(lowerIsBetter ? "値が低いほど良好" : "値が高いほど良好")
+    }
+}
+
+/// 場面の見出し。F は場所を知らないので、時刻と枚数と状態だけを控えめに出す。
+/// 「あと N 枚」ではなく、この区画が終わったかどうかが分かればいい
+struct SceneHeaderView: View {
+    let scene: PhotoScene
+    let progress: (evaluated: Int, total: Int)
+    let isComplete: Bool
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/d(E)"
+        formatter.locale = Locale(identifier: "ja_JP")
+        return formatter
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private var day: String {
+        guard let start = scene.startedAt else { return "\(scene.count)枚" }
+        return Self.dayFormatter.string(from: start)
+    }
+
+    private var timeRange: String {
+        guard let start = scene.startedAt else { return "" }
+        let from = Self.timeFormatter.string(from: start)
+        guard let end = scene.endedAt else { return from }
+        return "\(from)–\(Self.timeFormatter.string(from: end))  ·  \(scene.count)枚"
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: isComplete ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 14))
+                .foregroundStyle(isComplete ? Color.green : Color.secondary)
+            Text(day)
+                .font(.system(size: 17, weight: .semibold))
+            Text(timeRange)
+                .font(.system(size: 14, weight: .regular, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Text(
+                isComplete
+                    ? "選び終わった"
+                    : "\(progress.evaluated) / \(progress.total)"
+            )
+            .font(.system(size: 13))
+            .foregroundStyle(isComplete ? Color.green.opacity(0.9) : .secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 6)
+        // 前の場面との間を空ける。区画の切れ目が見た目でも分かるように
+        .padding(.top, 34)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black)
     }
 }

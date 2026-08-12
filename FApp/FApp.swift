@@ -186,6 +186,10 @@ struct ContentView: View {
             model.handleRatingKey(press.characters)
             return .handled
         }
+        .onKeyPress(keys: ["[", "]"]) { press in
+            model.moveToScene(offset: press.characters == "]" ? 1 : -1)
+            return .handled
+        }
         .onKeyPress(keys: ["j"]) { _ in
             model.toggleDisplaySource()
             return .handled
