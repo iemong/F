@@ -186,6 +186,95 @@ final class AppModel {
     @ObservationIgnored private var announcedCompletionFolder: URL?
     /// 直近の書き出し先。「手放す」の最後の一歩をFinderへ渡すために持つ
     private(set) var lastExportDestination: URL?
+    /// 現在のフォルダの表紙と撮影日時（起動画面の見せ方と並び順に使う）
+    @ObservationIgnored private var folderCoverPath: String?
+    @ObservationIgnored private var folderNewestShotAt: Date?
+
+    /// 撮影の場面。520枚の山は1つの巨大な仕事だが、「あと9場面」なら1つずつ終えられる。
+    /// 完了は評価から導出するので、境界が変わっても状態を失わない
+    private(set) var scenes: [PhotoScene] = []
+    /// URL → その写真が属する場面の添字
+    @ObservationIgnored private var sceneIndexByURL: [URL: Int] = [:]
+
+    /// 表示中の写真が属する場面
+    var currentScene: PhotoScene? {
+        guard let url = currentURL, let index = sceneIndexByURL[url],
+            scenes.indices.contains(index)
+        else { return nil }
+        return scenes[index]
+    }
+
+    /// 場面の進捗。完了は「全ショットが評価済み」で導出する
+    func sceneProgress(_ scene: PhotoScene) -> (evaluated: Int, total: Int) {
+        let evaluated = scene.members.count { (ratings[$0] ?? 0) != 0 }
+        return (evaluated, scene.members.count)
+    }
+
+    func isSceneComplete(_ scene: PhotoScene) -> Bool {
+        let progress = sceneProgress(scene)
+        return progress.total > 0 && progress.evaluated >= progress.total
+    }
+
+    /// まだ選び終わっていない場面の数。「あと N 場面」の分母
+    var remainingSceneCount: Int {
+        scenes.count { !isSceneComplete($0) }
+    }
+
+    private func rebuildScenes() {
+        let shots = typedFiles
+        let candidates = shots.map { url in
+            SceneCandidate(url: url, capturedAt: captureDates[url])
+        }
+        scenes = SceneSplitter.split(candidates)
+        var index: [URL: Int] = [:]
+        for (position, scene) in scenes.enumerated() {
+            for member in scene.members { index[member] = position }
+        }
+        sceneIndexByURL = index
+    }
+
+    /// 撮影時刻。カメラが撮影時刻をファイルの更新日時に入れるので EXIF を開かずに済む
+    @ObservationIgnored private var captureDates: [URL: Date] = [:]
+
+    /// 前後の場面へ移動する（[ / ]）
+    func moveToScene(offset: Int) {
+        guard !scenes.isEmpty else { return }
+        let current = currentURL.flatMap { sceneIndexByURL[$0] } ?? 0
+        let target = current + offset
+        guard scenes.indices.contains(target) else {
+            statusText = offset > 0 ? "最後の場面です" : "最初の場面です"
+            return
+        }
+        focus(on: scenes[target].cover)
+        statusText = ""
+    }
+
+    /// 場面を選び終わった直後に、次の未完了の場面の先頭へ送る。
+    /// パネルは出さない（1回の撮影で何度も起きるので邪魔になる）
+    private func advanceToNextIncompleteScene(after scene: PhotoScene) {
+        guard let position = scenes.firstIndex(where: { $0.id == scene.id }) else { return }
+        let next = scenes[(position + 1)...].first { !isSceneComplete($0) }
+            ?? scenes.first { !isSceneComplete($0) }
+        guard let next, next.id != scene.id else { return }
+        let target = next.members.first { (ratings[$0] ?? 0) == 0 } ?? next.cover
+        focus(on: target)
+    }
+
+    /// 起動画面に出す積み残し（棚上げ済みを除く）
+    var activeFolderProgress: [FolderProgress] {
+        FolderProgressStore.active(folderProgress)
+    }
+    /// 棚上げしたフォルダ
+    var archivedFolderProgress: [FolderProgress] {
+        FolderProgressStore.archived(folderProgress)
+    }
+
+    /// 古い山を削除せず棚上げする / 戻す。写真にもXMPにも触れない
+    func setFolderArchived(_ archived: Bool, path: String) {
+        folderProgress = FolderProgressStore.setArchived(
+            archived, forPath: path, in: folderProgress, at: Date())
+        saveFolderProgress()
+    }
 
     /// 残っているフォルダを先にした一覧
     var orderedFolderProgress: [FolderProgress] {
@@ -285,6 +374,23 @@ final class AppModel {
             expandedStackIDs: expandedStackIDs)
     }
 
+    /// グリッドを場面ごとに区切って返す。場面が無ければ1区画にまとめる
+    var gridSections: [(scene: PhotoScene?, files: [URL])] {
+        let visible = gridVisibleFiles
+        guard !scenes.isEmpty else { return [(nil, visible)] }
+        let visibleSet = Set(visible)
+        var sections: [(scene: PhotoScene?, files: [URL])] = []
+        for scene in scenes {
+            let members = scene.members.filter { visibleSet.contains($0) }
+            if !members.isEmpty { sections.append((scene, members)) }
+        }
+        // どの場面にも属さない写真（時刻が無い等）は最後にまとめる
+        let claimed = Set(sections.flatMap(\.files))
+        let rest = visible.filter { !claimed.contains($0) }
+        if !rest.isEmpty { sections.append((nil, rest)) }
+        return sections
+    }
+
     func stack(for url: URL) -> PhotoStack? {
         let base = url.deletingPathExtension()
         return photoStacks.first { stack in
@@ -318,8 +424,13 @@ final class AppModel {
     }
 
     var selectionProgressText: String {
-        let progress = LibrarySelection.selectionProgress(
-            files, ratings: ratings)
+        // 場面に分かれているなら枚数ではなく場面数で言う。
+        // 「残り351枚」より「あと15場面」の方が終わりが見える
+        if !scenes.isEmpty {
+            let remaining = remainingSceneCount
+            return remaining == 0 ? "全部選び終わった" : "あと \(remaining) 場面"
+        }
+        let progress = LibrarySelection.selectionProgress(files, ratings: ratings)
         guard progress.total > 0 else { return "" }
         return "選別済み \(progress.evaluated) / \(progress.total)"
     }
@@ -606,17 +717,44 @@ final class AppModel {
         zoomMode = .fit
         selectionCompletion = nil
         announcedCompletionFolder = nil
+        folderCoverPath = nil
+        folderNewestShotAt = nil
+        captureDates = [:]
+        scenes = []
+        sceneIndexByURL = [:]
         statusText = "読み込み中…"
 
         // SDカードは DCIM/100LEICA/ のようにサブフォルダに入るため再帰で探す。
         // 大きいツリーやUSB越しでも固まらないよう列挙はバックグラウンド
         Task.detached(priority: .userInitiated) { [weak self] in
             let found = ImageDiscovery.findImages(in: url)
-            await self?.applyFolderContents(found, for: url)
+            // 起動画面に出す表紙と、並び順に使う撮影日時。
+            // カメラは撮影時刻をファイルの更新日時に入れるので EXIF を開かずに済む。
+            // 列挙と同じバックグラウンドで求めてMainActorを塞がない
+            let shots = LibrarySelection.shotFiles(found)
+            var dates: [URL: Date] = [:]
+            dates.reserveCapacity(shots.count)
+            for shot in shots {
+                if let date = try? shot.resourceValues(
+                    forKeys: [.contentModificationDateKey]).contentModificationDate
+                {
+                    dates[shot] = date
+                }
+            }
+            await self?.applyFolderContents(
+                found, for: url,
+                coverPath: shots.first?.path, newestShotAt: dates.values.max(),
+                captureDates: dates)
         }
     }
 
-    private func applyFolderContents(_ found: [URL], for url: URL) {
+    private func applyFolderContents(
+        _ found: [URL], for url: URL, coverPath: String?, newestShotAt: Date?,
+        captureDates dates: [URL: Date]
+    ) {
+        folderCoverPath = coverPath
+        folderNewestShotAt = newestShotAt
+        captureDates = dates
         guard currentFolder == url else { return } // 列挙中に別フォルダへ移動した
         files = found
         statusText = files.isEmpty ? "DNG/JPGが見つかりません" : ""
@@ -629,6 +767,7 @@ final class AppModel {
             } else {
                 viewMode = .grid
             }
+            rebuildScenes()
             restoreRatings(for: files)
             scheduleStackAnalysis()
             scheduleQualityAnalysis()
@@ -698,7 +837,9 @@ final class AppModel {
         let progress = LibrarySelection.selectionProgress(
             files, ratings: ratings)
         folderProgress = FolderProgressStore.upserted(
-            FolderProgress(url: folder, progress: progress, lastOpened: Date()),
+            FolderProgress(
+                url: folder, progress: progress, lastOpened: Date(),
+                coverPath: folderCoverPath, newestShotAt: folderNewestShotAt),
             into: folderProgress)
         saveFolderProgress()
 
@@ -1385,9 +1526,14 @@ final class AppModel {
             applyMetadataValue(value, to: edit.memberURLs)
             writeMetadataValue(value, for: edit.imageURL)
         }
+        let sceneBefore = currentScene
         if let focusURL = transaction.focusURL { focus(on: focusURL) }
         // ユーザーの操作で選び終わったなら、その瞬間を知らせる
         updateFolderProgress(announcesCompletion: true)
+        // 場面を選び終わったら次の未完了の場面へ。小さな完結を積み重ねる
+        if useAfter, let sceneBefore, isSceneComplete(sceneBefore) {
+            advanceToNextIncompleteScene(after: sceneBefore)
+        }
     }
 
     private func applyMetadataValue(_ value: MetadataValue, to urls: [URL]) {

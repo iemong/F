@@ -10,6 +10,14 @@ public struct FolderProgress: Codable, Sendable, Equatable, Hashable, Identifiab
     /// レート・除外のいずれかが付いたショット数
     public var evaluatedShots: Int
     public var lastOpened: Date
+    /// 起動画面に出す代表写真。数字ではなく写真を主役にするために持つ
+    public var coverPath: String?
+    /// フォルダ内で最も新しい写真の撮影日時。並び順の基準。
+    /// 「撮った直後が一番見返しやすい」ので、今日に近い山を上へ出す
+    public var newestShotAt: Date?
+    /// 棚上げした日時。nil でなければ一覧の主役から降ろす。
+    /// 古い山が入口に居座って、今日の散歩ぶんの気力まで削るのを防ぐ
+    public var archivedAt: Date?
 
     public var id: String { path }
     public var url: URL { URL(fileURLWithPath: path, isDirectory: true) }
@@ -20,25 +28,40 @@ public struct FolderProgress: Codable, Sendable, Equatable, Hashable, Identifiab
     public var remaining: Int { max(0, totalShots - evaluatedShots) }
     public var isComplete: Bool { isMeasured && evaluatedShots >= totalShots }
     public var isUntouched: Bool { isMeasured && evaluatedShots == 0 }
+    public var isArchived: Bool { archivedAt != nil }
+    public var coverURL: URL? { coverPath.map { URL(fileURLWithPath: $0) } }
+    /// 並び順に使う日時。撮影日が分からなければ最後に開いた日で代用する
+    public var recencyDate: Date { newestShotAt ?? lastOpened }
 
     public init(
         path: String,
         totalShots: Int = 0,
         evaluatedShots: Int = 0,
-        lastOpened: Date
+        lastOpened: Date,
+        coverPath: String? = nil,
+        newestShotAt: Date? = nil,
+        archivedAt: Date? = nil
     ) {
         self.path = path
         self.totalShots = totalShots
         self.evaluatedShots = max(0, evaluatedShots)
         self.lastOpened = lastOpened
+        self.coverPath = coverPath
+        self.newestShotAt = newestShotAt
+        self.archivedAt = archivedAt
     }
 
-    public init(url: URL, progress: SelectionProgress, lastOpened: Date) {
+    public init(
+        url: URL, progress: SelectionProgress, lastOpened: Date,
+        coverPath: String? = nil, newestShotAt: Date? = nil
+    ) {
         self.init(
             path: url.standardizedFileURL.path,
             totalShots: progress.total,
             evaluatedShots: progress.evaluated,
-            lastOpened: lastOpened)
+            lastOpened: lastOpened,
+            coverPath: coverPath,
+            newestShotAt: newestShotAt)
     }
 }
 
@@ -53,13 +76,34 @@ public enum FolderProgressStore {
         _ entry: FolderProgress, into entries: [FolderProgress], limit: Int = limit
     ) -> [FolderProgress] {
         var updated = entry
-        if let existing = entries.first(where: { $0.path == entry.path }), !entry.isMeasured {
-            updated.totalShots = existing.totalShots
-            updated.evaluatedShots = max(entry.evaluatedShots, existing.evaluatedShots)
+        if let existing = entries.first(where: { $0.path == entry.path }) {
+            if !entry.isMeasured {
+                updated.totalShots = existing.totalShots
+                updated.evaluatedShots = max(entry.evaluatedShots, existing.evaluatedShots)
+            }
+            // 分かっている情報は消さない（開き直しただけで表紙や撮影日が消えると
+            // 起動画面が寂しくなる）
+            updated.coverPath = entry.coverPath ?? existing.coverPath
+            updated.newestShotAt = entry.newestShotAt ?? existing.newestShotAt
+            // 開き直したら棚上げは解除する。手を付ける気になったということなので
+            updated.archivedAt = nil
         }
         var rest = entries.filter { $0.path != entry.path }
         rest.insert(updated, at: 0)
         return Array(rest.prefix(max(1, limit)))
+    }
+
+    /// 棚上げする / 戻す。削除ではないので写真にもXMPにも触れない
+    public static func setArchived(
+        _ archived: Bool, forPath path: String,
+        in entries: [FolderProgress], at date: Date
+    ) -> [FolderProgress] {
+        entries.map { entry in
+            guard entry.path == path else { return entry }
+            var updated = entry
+            updated.archivedAt = archived ? date : nil
+            return updated
+        }
     }
 
     /// 消えたフォルダ（カードを抜いた等）を落とす
@@ -69,18 +113,32 @@ public enum FolderProgressStore {
         entries.filter { exists($0.url) }
     }
 
-    /// 起動画面の並び。残っているものを先に出し、その中では最近開いた順。
-    /// 未計測（開いたことはあるが枚数不明）は残り扱いで先に出す
+    /// 起動画面の並び。
+    ///
+    /// 撮った直後が一番見返しやすいので、**撮影日が今日に近い順**を基準にする。
+    /// 棚上げしたものと選び終わったものは後ろへ下げ、今日の分が主役になるようにする。
+    /// 未計測（開いたことはあるが枚数不明）は残り扱いで前に出す
     public static func ordered(_ entries: [FolderProgress]) -> [FolderProgress] {
         entries.sorted { lhs, rhs in
+            if lhs.isArchived != rhs.isArchived { return !lhs.isArchived }
             if lhs.isComplete != rhs.isComplete { return !lhs.isComplete }
-            return lhs.lastOpened > rhs.lastOpened
+            return lhs.recencyDate > rhs.recencyDate
         }
     }
 
-    /// 積み残しの総数。0なら全部片づいている
+    /// 起動画面の主役に出すもの（棚上げ済みを除く）
+    public static func active(_ entries: [FolderProgress]) -> [FolderProgress] {
+        ordered(entries).filter { !$0.isArchived }
+    }
+
+    /// 棚上げしたもの
+    public static func archived(_ entries: [FolderProgress]) -> [FolderProgress] {
+        ordered(entries).filter(\.isArchived)
+    }
+
+    /// 積み残しの総数。棚上げしたものは数えない（過去の負債を today に課税しない）
     public static func remainingTotal(_ entries: [FolderProgress]) -> Int {
-        entries.reduce(0) { $0 + $1.remaining }
+        entries.filter { !$0.isArchived }.reduce(0) { $0 + $1.remaining }
     }
 
     // MARK: - 永続化
