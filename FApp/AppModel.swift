@@ -186,6 +186,25 @@ final class AppModel {
     @ObservationIgnored private var announcedCompletionFolder: URL?
     /// 直近の書き出し先。「手放す」の最後の一歩をFinderへ渡すために持つ
     private(set) var lastExportDestination: URL?
+    /// 現在のフォルダの表紙と撮影日時（起動画面の見せ方と並び順に使う）
+    @ObservationIgnored private var folderCoverPath: String?
+    @ObservationIgnored private var folderNewestShotAt: Date?
+
+    /// 起動画面に出す積み残し（棚上げ済みを除く）
+    var activeFolderProgress: [FolderProgress] {
+        FolderProgressStore.active(folderProgress)
+    }
+    /// 棚上げしたフォルダ
+    var archivedFolderProgress: [FolderProgress] {
+        FolderProgressStore.archived(folderProgress)
+    }
+
+    /// 古い山を削除せず棚上げする / 戻す。写真にもXMPにも触れない
+    func setFolderArchived(_ archived: Bool, path: String) {
+        folderProgress = FolderProgressStore.setArchived(
+            archived, forPath: path, in: folderProgress, at: Date())
+        saveFolderProgress()
+    }
 
     /// 残っているフォルダを先にした一覧
     var orderedFolderProgress: [FolderProgress] {
@@ -606,17 +625,33 @@ final class AppModel {
         zoomMode = .fit
         selectionCompletion = nil
         announcedCompletionFolder = nil
+        folderCoverPath = nil
+        folderNewestShotAt = nil
         statusText = "読み込み中…"
 
         // SDカードは DCIM/100LEICA/ のようにサブフォルダに入るため再帰で探す。
         // 大きいツリーやUSB越しでも固まらないよう列挙はバックグラウンド
         Task.detached(priority: .userInitiated) { [weak self] in
             let found = ImageDiscovery.findImages(in: url)
-            await self?.applyFolderContents(found, for: url)
+            // 起動画面に出す表紙と、並び順に使う撮影日時。
+            // カメラは撮影時刻をファイルの更新日時に入れるので EXIF を開かずに済む。
+            // 列挙と同じバックグラウンドで求めてMainActorを塞がない
+            let shots = LibrarySelection.shotFiles(found)
+            let newest = found.compactMap {
+                try? $0.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate
+            }.max()
+            await self?.applyFolderContents(
+                found, for: url,
+                coverPath: shots.first?.path, newestShotAt: newest)
         }
     }
 
-    private func applyFolderContents(_ found: [URL], for url: URL) {
+    private func applyFolderContents(
+        _ found: [URL], for url: URL, coverPath: String?, newestShotAt: Date?
+    ) {
+        folderCoverPath = coverPath
+        folderNewestShotAt = newestShotAt
         guard currentFolder == url else { return } // 列挙中に別フォルダへ移動した
         files = found
         statusText = files.isEmpty ? "DNG/JPGが見つかりません" : ""
@@ -698,7 +733,9 @@ final class AppModel {
         let progress = LibrarySelection.selectionProgress(
             files, ratings: ratings)
         folderProgress = FolderProgressStore.upserted(
-            FolderProgress(url: folder, progress: progress, lastOpened: Date()),
+            FolderProgress(
+                url: folder, progress: progress, lastOpened: Date(),
+                coverPath: folderCoverPath, newestShotAt: folderNewestShotAt),
             into: folderProgress)
         saveFolderProgress()
 

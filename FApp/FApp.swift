@@ -471,28 +471,49 @@ struct ContentView: View {
         .padding(24)
     }
 
-    /// 積み残し。フォルダ名だけでなく「残り N / M」まで出す
+    /// 積み残し。
+    ///
+    /// 主役は数字ではなく**写真**にする。「残り 412 / 520」を大きく出すのは
+    /// 進捗表示の顔をした督促状で、締切の無い趣味の写真では
+    /// 「見返す気が起きない」を悪化させる方向にしか働かない。
+    /// 数字は脇役に降ろし、次にたどる散歩の1枚目を見せる
     @ViewBuilder
     private var backlogList: some View {
-        if !model.folderProgress.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("最近のフォルダ")
-                    if model.remainingShotsTotal > 0 {
-                        Text("未選別 \(model.remainingShotsTotal)枚")
-                            .foregroundStyle(.cyan)
-                    }
+        let entries = model.activeFolderProgress
+        let archived = model.archivedFolderProgress
+        if !entries.isEmpty || !archived.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(entries, id: \.path) { entry in
+                    BacklogRowView(
+                        entry: entry,
+                        provider: model.thumbnails,
+                        open: { model.openFolder(at: entry.url) },
+                        archive: { model.setFolderArchived(true, path: entry.path) })
                 }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
 
-                ForEach(model.orderedFolderProgress, id: \.path) { entry in
-                    BacklogRowView(entry: entry) {
-                        model.openFolder(at: entry.url)
+                if !archived.isEmpty {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(archived, id: \.path) { entry in
+                                BacklogRowView(
+                                    entry: entry,
+                                    provider: model.thumbnails,
+                                    open: { model.openFolder(at: entry.url) },
+                                    archive: {
+                                        model.setFolderArchived(false, path: entry.path)
+                                    })
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        Text("棚上げ \(archived.count)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
+                    .padding(.top, 6)
                 }
             }
-            .frame(width: 340)
+            .frame(width: 380)
             .padding(.top, 4)
         }
     }
@@ -574,37 +595,60 @@ struct ContentView: View {
     }
 }
 
-/// 積み残し一覧の1行。「どれがまだ残っているか」を一目で返す
+/// 積み残し一覧の1行。表紙の写真を主役にし、状態は控えめに添える
 struct BacklogRowView: View {
     let entry: FolderProgress
+    let provider: ThumbnailProvider
     let open: () -> Void
+    let archive: () -> Void
 
-    private var icon: String {
-        if entry.isComplete { return "checkmark.circle.fill" }
-        if entry.isUntouched { return "circle" }
-        return "circle.lefthalf.filled"
-    }
+    @State private var cover: ThumbImage?
 
     private var detail: String {
-        guard entry.isMeasured else { return "—" }
-        if entry.isComplete { return "選別済み \(entry.totalShots)" }
-        return "残り \(entry.remaining) / \(entry.totalShots)"
+        if entry.isArchived { return "棚上げ中" }
+        guard entry.isMeasured else { return "" }
+        if entry.isComplete { return "選び終わっている" }
+        return "残り \(entry.remaining)"
     }
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .foregroundStyle(entry.isComplete ? Color.green : Color.cyan)
-                    .frame(width: 14)
-                Text(entry.name)
-                Spacer(minLength: 16)
-                Text(detail)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(entry.isComplete ? Color.secondary : Color.cyan)
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(white: 0.14))
+                    if let cover {
+                        Image(decorative: cover.cgImage, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                            .rotationEffect(.degrees(cover.rotationDegrees))
+                    }
+                }
+                .frame(width: 76, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .opacity(entry.isArchived || entry.isComplete ? 0.45 : 1)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(entry.isArchived ? "棚上げから戻す" : "棚上げする", action: archive)
+        }
+        .task(id: entry.coverPath) {
+            guard let url = entry.coverURL else { return }
+            cover = await provider.image(for: url, maxPixelSize: 240)
+        }
     }
 }

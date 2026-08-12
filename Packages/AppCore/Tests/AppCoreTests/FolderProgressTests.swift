@@ -9,11 +9,15 @@ struct FolderProgressTests {
     private func day(_ n: Int) -> Date { Date(timeIntervalSince1970: 1_000_000 + Double(n) * 86400) }
 
     private func entry(
-        _ name: String, total: Int = 0, evaluated: Int = 0, day n: Int = 0
+        _ name: String, total: Int = 0, evaluated: Int = 0, day n: Int = 0,
+        shotDay: Int? = nil, cover: String? = nil, archivedDay: Int? = nil
     ) -> FolderProgress {
         FolderProgress(
             path: "/cards/\(name)", totalShots: total, evaluatedShots: evaluated,
-            lastOpened: day(n))
+            lastOpened: day(n),
+            coverPath: cover,
+            newestShotAt: shotDay.map(day),
+            archivedAt: archivedDay.map(day))
     }
 
     // MARK: - 状態
@@ -90,6 +94,79 @@ struct FolderProgressTests {
         let ordered = FolderProgressStore.ordered(entries)
         // 完了は最近開いていても後ろ。残りの中では新しい順
         #expect(ordered.map(\.name) == ["new-remaining", "old-remaining", "done"])
+    }
+
+    // MARK: - 今日に近い順
+
+    @Test func 撮影日が新しい順に並べる() {
+        // 最後に開いた日ではなく、撮影日が今日に近いものを主役にする。
+        // 2年前の山を昨日開いていても、今日撮った分より前には出さない
+        let entries = [
+            entry("2年前の山", total: 10, evaluated: 1, day: 100, shotDay: 1),
+            entry("今日撮った", total: 10, evaluated: 0, day: 100, shotDay: 99),
+        ]
+        #expect(FolderProgressStore.ordered(entries).map(\.name) == ["今日撮った", "2年前の山"])
+    }
+
+    @Test func 撮影日が無ければ最後に開いた日で代用する() {
+        let entries = [entry("a", total: 10, day: 1), entry("b", total: 10, day: 5)]
+        #expect(FolderProgressStore.ordered(entries).map(\.name) == ["b", "a"])
+    }
+
+    // MARK: - 塩漬け
+
+    @Test func 棚上げしたフォルダは後ろへ下げる() {
+        let entries = [
+            entry("archived", total: 10, evaluated: 0, shotDay: 99, archivedDay: 5),
+            entry("active", total: 10, evaluated: 0, shotDay: 1),
+        ]
+        // 撮影日が新しくても棚上げ済みなら後ろ
+        #expect(FolderProgressStore.ordered(entries).map(\.name) == ["active", "archived"])
+        #expect(FolderProgressStore.active(entries).map(\.name) == ["active"])
+        #expect(FolderProgressStore.archived(entries).map(\.name) == ["archived"])
+    }
+
+    @Test func 棚上げした分は積み残しの合計に数えない() {
+        // 過去の負債に今日の気力を課税させない
+        let entries = [
+            entry("active", total: 100, evaluated: 40),
+            entry("archived", total: 500, evaluated: 0, archivedDay: 1),
+        ]
+        #expect(FolderProgressStore.remainingTotal(entries) == 60)
+    }
+
+    @Test func 棚上げと解除ができる() {
+        let entries = [entry("a", total: 10), entry("b", total: 10)]
+        let archived = FolderProgressStore.setArchived(
+            true, forPath: "/cards/a", in: entries, at: day(3))
+        #expect(archived[0].isArchived)
+        #expect(archived[0].archivedAt == day(3))
+        #expect(!archived[1].isArchived)
+
+        let restored = FolderProgressStore.setArchived(
+            false, forPath: "/cards/a", in: archived, at: day(4))
+        #expect(!restored[0].isArchived)
+    }
+
+    @Test func 開き直したら棚上げは解除される() {
+        // 手を付ける気になったということなので、黙って戻す
+        let entries = [entry("a", total: 10, archivedDay: 1)]
+        let updated = FolderProgressStore.upserted(
+            entry("a", total: 10, evaluated: 3, day: 9), into: entries)
+        #expect(!updated[0].isArchived)
+    }
+
+    // MARK: - 表紙
+
+    @Test func 表紙と撮影日は分かっている値を消さない() {
+        let entries = [
+            entry("a", total: 10, shotDay: 5, cover: "/cards/a/L1.DNG")
+        ]
+        // 列挙前の更新（表紙も撮影日も不明）で上書きしない
+        let updated = FolderProgressStore.upserted(entry("a", day: 9), into: entries)
+        #expect(updated[0].coverPath == "/cards/a/L1.DNG")
+        #expect(updated[0].newestShotAt == day(5))
+        #expect(updated[0].coverURL?.lastPathComponent == "L1.DNG")
     }
 
     @Test func 積み残しの総数を数える() {
