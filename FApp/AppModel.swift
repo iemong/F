@@ -204,15 +204,65 @@ final class AppModel {
         return scenes[index]
     }
 
-    /// 場面の進捗。完了は「全ショットが評価済み」で導出する
+    /// 見終わった写真。★を付けた＝見た、場面を終えた＝その場面は全部見た。
+    /// 選ばなかったことを除外(✕)として書かないのがB案の要点で、
+    /// ✕ は「捨てたい」という明示の意思表示のまま残す
+    private(set) var reviewedURLs: Set<URL> = []
+    @ObservationIgnored private let reviewedStore = ReviewedStore()
+
+    func isReviewed(_ url: URL) -> Bool {
+        (ratings[url] ?? 0) != 0 || reviewedURLs.contains(url)
+    }
+
+    /// 場面の進捗。完了は「全ショットを見終わった」で導出する
     func sceneProgress(_ scene: PhotoScene) -> (evaluated: Int, total: Int) {
-        let evaluated = scene.members.count { (ratings[$0] ?? 0) != 0 }
-        return (evaluated, scene.members.count)
+        let reviewed = scene.members.count { isReviewed($0) }
+        return (reviewed, scene.members.count)
     }
 
     func isSceneComplete(_ scene: PhotoScene) -> Bool {
         let progress = sceneProgress(scene)
         return progress.total > 0 && progress.evaluated >= progress.total
+    }
+
+    /// 1枚表示で画面に出した写真は「見終わった」。
+    ///
+    /// 当初は「この場面を終える」(E) を用意したが、キーの仕事が
+    /// 「進捗の数字を合わせること」だけで、写真に対しては何もしていなかった。
+    /// 見たという事実から拾えば宣言は要らない。
+    ///
+    /// キー送りのたびに進捗計算（O(n)）とファイル書き込みをすると
+    /// 0.1ms のホットパスが壊れるので、記録は束ねて後から流す
+    private func markDisplayedAsReviewed(_ url: URL) {
+        guard !reviewedURLs.contains(url) else { return }
+        reviewedURLs.insert(url)
+        pendingReviewed.append(url)
+        scheduleReviewedFlush()
+    }
+
+    @ObservationIgnored private var pendingReviewed: [URL] = []
+    @ObservationIgnored private var reviewedFlushTask: Task<Void, Never>?
+
+    private func scheduleReviewedFlush() {
+        reviewedFlushTask?.cancel()
+        reviewedFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            self?.flushReviewed()
+        }
+    }
+
+    /// 溜めた「見終わった」を書き出し、進捗を数え直す。
+    /// フォルダを離れるときは待たずに呼ぶ
+    private func flushReviewed() {
+        reviewedFlushTask?.cancel()
+        reviewedFlushTask = nil
+        let pending = pendingReviewed
+        pendingReviewed = []
+        guard !pending.isEmpty else { return }
+        let store = reviewedStore
+        Task.detached(priority: .utility) { await store.markReviewed(pending) }
+        updateFolderProgress(announcesCompletion: false)
     }
 
     /// まだ選び終わっていない場面の数。「あと N 場面」の分母
@@ -698,6 +748,7 @@ final class AppModel {
     }
 
     private func loadFolder(_ url: URL) {
+        flushReviewed() // 溜めた「見終わった」を捨てずに残す
         currentFolder = url
         files = []
         currentIndex = 0
@@ -722,6 +773,8 @@ final class AppModel {
         captureDates = [:]
         scenes = []
         sceneIndexByURL = [:]
+        reviewedURLs = []
+        pendingReviewed = []
         statusText = "読み込み中…"
 
         // SDカードは DCIM/100LEICA/ のようにサブフォルダに入るため再帰で探す。
@@ -768,6 +821,7 @@ final class AppModel {
                 viewMode = .grid
             }
             rebuildScenes()
+            restoreReviewed(for: url)
             restoreRatings(for: files)
             scheduleStackAnalysis()
             scheduleQualityAnalysis()
@@ -834,8 +888,13 @@ final class AppModel {
     /// XMPからの復元で既に完了していた場合は記録だけして黙る（開くたびに祝わない）
     private func updateFolderProgress(announcesCompletion: Bool) {
         guard let folder = currentFolder else { return }
-        let progress = LibrarySelection.selectionProgress(
-            files, ratings: ratings)
+        // 「見終わった」を評価済みと同じ扱いで数える。
+        // 場面を終えた写真は★が無くても、もう見終わっている
+        var effective = ratings
+        for url in reviewedURLs where (effective[url] ?? 0) == 0 {
+            effective[url] = Int.min // 0以外なら何でもよい（評価済みとして数えるため）
+        }
+        let progress = LibrarySelection.selectionProgress(files, ratings: effective)
         folderProgress = FolderProgressStore.upserted(
             FolderProgress(
                 url: folder, progress: progress, lastOpened: Date(),
@@ -903,6 +962,17 @@ final class AppModel {
     }
 
     /// 既存XMPサイドカーからレートとラベルを復元する
+    /// 「見終わった」の記録を読み戻す
+    private func restoreReviewed(for folder: URL) {
+        let store = reviewedStore
+        Task { [weak self] in
+            let restored = await store.reviewedURLs(under: folder)
+            guard let self, self.currentFolder == folder else { return }
+            self.reviewedURLs.formUnion(restored)
+            self.updateFolderProgress(announcesCompletion: false)
+        }
+    }
+
     private func restoreRatings(for urls: [URL]) {
         Task.detached(priority: .utility) { [weak self] in
             var restoredRatings: [URL: Int] = [:]
@@ -1100,6 +1170,7 @@ final class AppModel {
 
         // ホットミラーにあれば同一ランループで表示確定（先読みヒットの高速経路）
         let url = visible[currentIndex]
+        markDisplayedAsReviewed(url)
         if let hot = hotFrames[url] {
             generation += 1
             navigationStart = ContinuousClock.now
@@ -1534,6 +1605,15 @@ final class AppModel {
         if useAfter, let sceneBefore, isSceneComplete(sceneBefore) {
             advanceToNextIncompleteScene(after: sceneBefore)
         }
+        // ★を付けた＝見た。記録に残して、次に開いたときも終わったままにする
+        if useAfter {
+            let rated = transaction.edits.flatMap(\.memberURLs)
+                .filter { (ratings[$0] ?? 0) != 0 }
+            if !rated.isEmpty {
+                let store = reviewedStore
+                Task.detached(priority: .utility) { await store.markReviewed(rated) }
+            }
+        }
     }
 
     private func applyMetadataValue(_ value: MetadataValue, to urls: [URL]) {
@@ -1915,6 +1995,7 @@ final class AppModel {
         let visible = visibleFiles
         guard visible.indices.contains(currentIndex) else { return }
         let url = visible[currentIndex]
+        markDisplayedAsReviewed(url)
         // 別の写真へ移るときに前のカットを残すと、新しいフレームが届くまでの数msだけ
         // 「1つ前の写真」が見えてしまう。同じ写真の差し替え（ソース切替・等倍）では残す
         if let presented = currentFrame, presented.url != url {
