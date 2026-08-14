@@ -20,8 +20,8 @@ enum ShortcutGuide {
         if mode == .grid, hasMultipleSelection {
             return [
                 ShortcutHint(key: "⌘ / ⇧ Click", action: "選択を変更"),
-                ShortcutHint(key: "1–5", action: "一括レート"),
-                ShortcutHint(key: "X", action: "一括除外"),
+                ShortcutHint(key: "P", action: "まとめて残す"),
+                ShortcutHint(key: "X", action: "まとめて捨てる"),
                 ShortcutHint(key: "6–9", action: "一括ラベル"),
                 ShortcutHint(key: "T", action: "一括キーワード"),
                 ShortcutHint(key: "?", action: "ヘルプ"),
@@ -32,17 +32,17 @@ enum ShortcutGuide {
             return [
                 ShortcutHint(key: "←→↑↓", action: "移動"),
                 ShortcutHint(key: "↩ / Space", action: "開く"),
-                ShortcutHint(key: "1–5", action: "レート"),
-                ShortcutHint(key: "X", action: "除外"),
+                ShortcutHint(key: "P", action: "残す"),
+                ShortcutHint(key: "X", action: "捨てる"),
                 ShortcutHint(key: "[ ]", action: "場面移動"),
-                ShortcutHint(key: "U", action: "次の未評価"),
                 ShortcutHint(key: "?", action: "ヘルプ"),
             ]
         case .single:
             return [
                 ShortcutHint(key: "←→", action: "移動"),
-                ShortcutHint(key: "1–5", action: "レート"),
-                ShortcutHint(key: "X", action: "除外"),
+                ShortcutHint(key: "P", action: "残す"),
+                ShortcutHint(key: "5", action: "特に良い"),
+                ShortcutHint(key: "X", action: "捨てる"),
                 ShortcutHint(key: "Z / ピンチ", action: "拡大"),
                 ShortcutHint(key: "J", action: "JPG / DNG"),
                 ShortcutHint(key: "G", action: "グリッド"),
@@ -75,7 +75,9 @@ enum ShortcutGuide {
             ShortcutHint(key: "A / B", action: "比較中の勝者を選択"),
         ]),
         ("評価", [
-            ShortcutHint(key: "1–5", action: "レートを設定"),
+            ShortcutHint(key: "P", action: "残す（★3を付ける / もう一度で解除）"),
+            ShortcutHint(key: "5", action: "特に良い（★5）"),
+            ShortcutHint(key: "1–5", action: "レートを直接設定"),
             ShortcutHint(key: "0", action: "レートを解除"),
             ShortcutHint(key: "X", action: "除外を切替"),
             ShortcutHint(key: "6–9", action: "カラーラベルを切替"),

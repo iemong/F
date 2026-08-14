@@ -1441,9 +1441,22 @@ final class AppModel {
 
     /// レート/ラベルキーの処理。
     /// "1"-"5"=レート / "0"=クリア / "x"=除外トグル / "6"-"9"=カラーラベルトグル
+    /// 「残す」で書き込む星の数。
+    ///
+    /// 選別でやりたいのは「これは残す」という一次判断なのに、5段階は
+    /// 「3か4か」という二次判断を1枚ごとに強制していた。基準は写真を見ても
+    /// 決まらず、セッション中にずれる。そこで入力は二値にし、
+    /// 出力（Lightroomへ渡す値）だけ5段階のまま保つ。
+    ///
+    /// ★3 なのは LR 側に上方向の余地を残すため（現像しながら 4/5 へ上げられる）
+    static let keepRating = 3
+
     func handleRatingKey(_ characters: String) {
         let key = characters.lowercased()
         switch key {
+        case "p":
+            // 「残す」。X と同じく二値の行為なのでトグルにする
+            applyRating(Self.keepRating)
         case "1", "2", "3", "4", "5":
             applyRating(Int(characters)!)
         case "0":
@@ -1505,10 +1518,13 @@ final class AppModel {
         let targets = metadataShotTargets
         guard let url = targets.first?.imageURL else { return }
         let advanceDestination = targets.count == 1 ? nextURLForAutoAdvance() : nil
-        let clearRejected = rating == -1 && targets.allSatisfy {
-            (ratings[$0.imageURL] ?? 0) == -1
+        // 二値の行為（残す / 捨てる）は、同じ値が既に付いていれば解除する。
+        // 値の指定（1-5）はセットのまま
+        let isToggle = rating == -1 || rating == Self.keepRating
+        let clearsExisting = isToggle && targets.allSatisfy {
+            (ratings[$0.imageURL] ?? 0) == rating
         }
-        let new = clearRejected ? 0 : rating
+        let new = clearsExisting ? 0 : rating
         let edits = targets.compactMap { target -> MetadataEdit? in
             let before = ratings[target.imageURL] ?? 0
             guard before != new else { return nil }
