@@ -7,6 +7,11 @@ import Foundation
 public struct UploadProgress: Sendable, Equatable {
     public var completed: Int
     public let total: Int
+
+    public init(completed: Int, total: Int) {
+        self.completed = completed
+        self.total = total
+    }
 }
 
 public struct UploadFailure: Sendable, Equatable {
