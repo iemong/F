@@ -22,10 +22,10 @@ final class GooglePhotosUploadController {
     private(set) var errorMessage: String?
     private(set) var lastReport: UploadReport?
 
-    var uploadsDNG = true {
+    var uploadsDNG = GooglePhotosUploadController.storedBool("googlePhotos.uploadsDNG", default: true) {
         didSet { UserDefaults.standard.set(uploadsDNG, forKey: "googlePhotos.uploadsDNG") }
     }
-    var uploadsJPEG = false {
+    var uploadsJPEG = GooglePhotosUploadController.storedBool("googlePhotos.uploadsJPEG", default: false) {
         didSet { UserDefaults.standard.set(uploadsJPEG, forKey: "googlePhotos.uploadsJPEG") }
     }
 
@@ -42,19 +42,20 @@ final class GooglePhotosUploadController {
     @ObservationIgnored private let session: GooglePhotosSession?
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    init(bundle: Bundle = .main) {
-        let configuration = GooglePhotosConfiguration(infoDictionary: bundle.infoDictionary)
+    /// AppModel の nonisolated init から作られるので、ここも nonisolated にする
+    nonisolated init() {
+        let configuration = GooglePhotosConfiguration(infoDictionary: Bundle.main.infoDictionary)
         self.configuration = configuration
         self.session = configuration.map {
             GooglePhotosSession(
                 configuration: $0,
                 store: KeychainTokenStore(service: "jp.iemong.F.google-photos"))
         }
-        let defaults = UserDefaults.standard
-        if defaults.object(forKey: "googlePhotos.uploadsDNG") != nil {
-            uploadsDNG = defaults.bool(forKey: "googlePhotos.uploadsDNG")
-        }
-        uploadsJPEG = defaults.bool(forKey: "googlePhotos.uploadsJPEG")
+    }
+
+    nonisolated private static func storedBool(_ key: String, default value: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) == nil
+            ? value : UserDefaults.standard.bool(forKey: key)
     }
 
     /// シートを開いたときに接続状態を読み直す（Keychain を見るだけで通信しない）
