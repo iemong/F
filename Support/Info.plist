@@ -10,5 +10,11 @@
 	<string>cjL4gbHH/3Xsrs1gfsOypkEInpzJP9AMI4v6PJewnBs=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
+	<!-- Google フォト連携の OAuth クライアント。値は Support/GooglePhotos.xcconfig
+	     （実値は git 管理外の GooglePhotos.local.xcconfig）から入る。空なら機能は無効 -->
+	<key>GooglePhotosClientID</key>
+	<string>$(GOOGLE_OAUTH_CLIENT_ID)</string>
+	<key>GooglePhotosClientSecret</key>
+	<string>$(GOOGLE_OAUTH_CLIENT_SECRET)</string>
 </dict>
 </plist>

@@ -24,3 +24,6 @@ xcuserdata/
 *.cer
 *.certSigningRequest
 *.mobileprovision
+
+# Google フォト連携の OAuth クライアント設定（実値はコミットしない）
+Support/GooglePhotos.local.xcconfig

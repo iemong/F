@@ -1,0 +1,6 @@
+// このファイルを Support/GooglePhotos.local.xcconfig にコピーして値を入れる（git管理外）。
+// Google Cloud Console で作成した「デスクトップアプリ」タイプの OAuth クライアント。
+// xcconfig では "//" 以降がコメント扱いになるので、値にURLは書かない。
+
+GOOGLE_OAUTH_CLIENT_ID = <クライアントID（….apps.googleusercontent.com）>
+GOOGLE_OAUTH_CLIENT_SECRET = <クライアントシークレット>

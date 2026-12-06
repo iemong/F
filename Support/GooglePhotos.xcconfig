@@ -1,0 +1,11 @@
+// Google フォト連携（Photos Library API）の OAuth クライアント設定。
+//
+// 実際の値はここに書かずにコミット対象外の Support/GooglePhotos.local.xcconfig に書く
+// （雛形: Support/GooglePhotos.local.xcconfig.example）。
+// 値が空のままなら Info.plist の GooglePhotosClientID が空になり、機能は無効になる。
+// CI/Release では xcodebuild のコマンドライン引数で上書きできる。
+
+GOOGLE_OAUTH_CLIENT_ID =
+GOOGLE_OAUTH_CLIENT_SECRET =
+
+#include? "GooglePhotos.local.xcconfig"

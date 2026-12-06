@@ -56,6 +56,11 @@ struct FApp: App {
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(model.files.isEmpty)
 
+                Button("Google フォトにアップロード…") {
+                    model.beginGooglePhotosUpload()
+                }
+                .disabled(model.files.isEmpty)
+
                 Button("除外(✕)をゴミ箱へ移動…") {
                     model.isConfirmingTrash = true
                 }
@@ -226,6 +231,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.isExportSheetPresented) {
             ExportView(model: model)
+        }
+        .sheet(isPresented: $model.isGooglePhotosSheetPresented) {
+            GooglePhotosUploadView(model: model)
         }
         .alert("除外(✕)をゴミ箱へ移動", isPresented: $model.isConfirmingTrash) {
             Button("ゴミ箱へ移動", role: .destructive) {

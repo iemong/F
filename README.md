@@ -20,6 +20,7 @@ Fは、**その山を選び切って手放すまで**を担当します。現像
 - **Lightroom / Capture One を置き換えません。** 入口（選別）だけを担い、
   結果はXMPで引き継ぎます。合わなければ使うのをやめるだけで元の環境は無傷です
 - **写真は外へ送りません。** すべてMacの中で完結します
+  （例外は、自分で実行したときだけ動く「Google フォトにアップロード」だけです）
 - **起動した瞬間に「次にたどる散歩」が出ます。** フォルダごとに表紙の写真を
   撮影日が新しい順で。選び終わればその場で終わりを宣言します。
   気が向かない古い山は棚上げして視界から外せます
@@ -128,18 +129,60 @@ Apple公証（notarization）済みなので、ダブルクリックで警告な
 v0.3.0 以降は**アプリ内自動更新**（Sparkle）対応。新しいリリースが出ると起動時に
 通知され、ワンクリックで更新できます（メニュー「F → アップデートを確認…」でも可）。
 
+## Google フォト連携（任意）
+
+ファイル →「**Google フォトにアップロード…**」で、グリッドで選んだショット
+（選択が無ければ表示中のもの）の原本を Google フォトへ送れます。
+
+- DNG（とペアのJPG、選んだ場合）を**1バイトも変えずに**そのまま送ります
+  （Photos Library API の raw アップロード → `mediaItems:batchCreate` を50件ずつ）
+- 権限は `photoslibrary.appendonly`（追加のみ）。F は既存のライブラリを見られず、
+  API の仕様上、扱えるのは F 自身がアップロードした項目だけです
+- Google フォト側で RAW/DNG がどう表示・保存されるか（iPhone のアプリで保存したときに
+  JPEG になる等）は Google 側の挙動で、F からは変えられません
+- トークンはログインキーチェーン（項目名「F — Google フォト連携」）に保存します。
+  シートの「接続を解除」でトークンを失効させて削除します
+
+OAuth クライアントIDを設定していないビルドでは、この機能は無効（説明だけ表示）です。
+
+### セットアップ（自分でビルドする場合）
+
+1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作成（既存でも可）
+2. 「API とサービス」→「ライブラリ」で **Photos Library API** を有効にする
+3. 「Google Auth Platform」（OAuth 同意画面）を設定する
+   - ブランディング: アプリ名・サポートメールを入力
+   - 対象: 「外部」。公開ステータスが「テスト」の間は、**テストユーザーに自分の
+     Google アカウントを追加**する（テスト中はリフレッシュトークンが7日で失効するので、
+     切れたら再接続する）
+   - データアクセス: スコープ `https://www.googleapis.com/auth/photoslibrary.appendonly` を追加
+4. 「クライアント」→「クライアントを作成」→ アプリケーションの種類「**デスクトップ アプリ**」。
+   表示されたクライアントID とクライアントシークレットを控える
+   （リダイレクトURIの登録は不要。F は `http://127.0.0.1:<空きポート>/` で受け取る）
+5. 設定ファイルを作って値を入れ、ビルドする（このファイルは git 管理外）
+
+   ```
+   cp Support/GooglePhotos.local.xcconfig.example Support/GooglePhotos.local.xcconfig
+   # GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET を書き換える
+   ```
+
+6. F でシートを開き「Google アカウントを接続…」→ ブラウザで許可 → アップロード
+
+デスクトップアプリ型クライアントのシークレットはアプリに同梱される前提の値で、
+認可コードの保護は PKCE で行っています。
+
 ## 開発
 
 Xcode 26 以降と macOS 15 以降が必要です。リポジトリをクローンしたら
 `F.xcodeproj` を開き、scheme `F` を選んでビルド・実行します。
-ローカル開発に環境変数やシークレットは不要です。
+ローカル開発に環境変数やシークレットは不要です
+（Google フォト連携を試すときだけ、上の「Google フォト連携」の設定が必要）。
 
 ```
 # パッケージ単体のテスト
 swift test --package-path Packages/<pkg>
 
 # 全パッケージのテスト
-for pkg in DNGKit DecodeKit CacheKit XMPKit AppCore; do
+for pkg in DNGKit DecodeKit CacheKit XMPKit AppCore GooglePhotosKit; do
   swift test --package-path Packages/$pkg
 done
 
@@ -151,5 +194,5 @@ xcodebuild -project F.xcodeproj -scheme F -configuration Release build
 `.gitignore` 済み）。無い環境では該当テストは自動スキップされます。
 
 アーキテクチャ: `FApp → AppCore → XMPKit`、`FApp → DecodeKit → DNGKit`、
-`FApp → CacheKit`（一方向依存）。
+`FApp → CacheKit`、`FApp → GooglePhotosKit`（一方向依存）。
 詳細は `docs/dng-analysis.md`（DNG実態調査）と `docs/performance.md`（性能計測）を参照。
