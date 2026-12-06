@@ -2,6 +2,7 @@ import AppKit
 import AppCore
 import CacheKit
 import Foundation
+import GooglePhotosKit
 import Observation
 import QuartzCore
 import XMPKit
@@ -376,6 +377,10 @@ final class AppModel {
 
     /// 除外(✕)のゴミ箱移動の確認ダイアログ
     var isConfirmingTrash = false
+
+    /// Google フォトへのアップロード（ファイルメニュー）。対象は書き出しと同じ
+    var isGooglePhotosSheetPresented = false
+    let googlePhotos = GooglePhotosUploadController()
 
     /// XMPのread-modify-writeを直列化し、キー連打時の更新逆転を防ぐ
     @ObservationIgnored private let xmpWriter = XMPWriteCoordinator()
@@ -1722,6 +1727,25 @@ final class AppModel {
                 $0.standardizedFileURL.deletingPathExtension().path
             }
         ).count
+    }
+
+    // MARK: - Google フォトへのアップロード
+
+    func beginGooglePhotosUpload() {
+        guard !files.isEmpty, exportProgress == nil else { return }
+        isGooglePhotosSheetPresented = true
+    }
+
+    /// 書き出しと同じ対象ショットから、選んだ種類（DNG/JPG）の原本を集める
+    func googlePhotosUploadItems(kinds: Set<UploadFileKind>) -> [UploadItem] {
+        UploadPlanner.makeItems(targets: exportTargetURLs, library: files, kinds: kinds)
+    }
+
+    func runGooglePhotosUpload() {
+        let items = googlePhotosUploadItems(kinds: googlePhotos.kinds)
+        googlePhotos.upload(items) { [weak self] summary in
+            self?.statusText = summary
+        }
     }
 
     func beginExport() {

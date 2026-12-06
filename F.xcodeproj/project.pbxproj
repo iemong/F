@@ -12,11 +12,13 @@
 		A11CE00000000000000000B3 /* CacheKit in Frameworks */ = {isa = PBXBuildFile; productRef = A11CE00000000000000000D3 /* CacheKit */; };
 		A11CE00000000000000000B4 /* XMPKit in Frameworks */ = {isa = PBXBuildFile; productRef = A11CE00000000000000000D4 /* XMPKit */; };
 		A11CE00000000000000000B6 /* AppCore in Frameworks */ = {isa = PBXBuildFile; productRef = A11CE00000000000000000D6 /* AppCore */; };
+		A11CE00000000000000000B7 /* GooglePhotosKit in Frameworks */ = {isa = PBXBuildFile; productRef = A11CE00000000000000000D7 /* GooglePhotosKit */; };
 			A11CE00000000000000000B5 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A11CE00000000000000000D5 /* Sparkle */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A11CE00000000000000000F1 /* F.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = F.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A11CE00000000000000000F2 /* GooglePhotos.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = GooglePhotos.xcconfig; path = Support/GooglePhotos.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -37,6 +39,7 @@
 				A11CE00000000000000000B3 /* CacheKit in Frameworks */,
 				A11CE00000000000000000B4 /* XMPKit in Frameworks */,
 				A11CE00000000000000000B6 /* AppCore in Frameworks */,
+				A11CE00000000000000000B7 /* GooglePhotosKit in Frameworks */,
 					A11CE00000000000000000B5 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -48,6 +51,7 @@
 			isa = PBXGroup;
 			children = (
 				A11CE0000000000000000051 /* FApp */,
+				A11CE00000000000000000F2 /* GooglePhotos.xcconfig */,
 				A11CE0000000000000000062 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -85,6 +89,7 @@
 				A11CE00000000000000000D3 /* CacheKit */,
 				A11CE00000000000000000D4 /* XMPKit */,
 				A11CE00000000000000000D6 /* AppCore */,
+				A11CE00000000000000000D7 /* GooglePhotosKit */,
 					A11CE00000000000000000D5 /* Sparkle */,
 			);
 			productName = F;
@@ -121,6 +126,7 @@
 				A11CE00000000000000000C3 /* XCLocalSwiftPackageReference "Packages/CacheKit" */,
 				A11CE00000000000000000C4 /* XCLocalSwiftPackageReference "Packages/XMPKit" */,
 				A11CE00000000000000000C6 /* XCLocalSwiftPackageReference "Packages/AppCore" */,
+				A11CE00000000000000000C7 /* XCLocalSwiftPackageReference "Packages/GooglePhotosKit" */,
 				A11CE00000000000000000C5 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -210,6 +216,7 @@
 		};
 		A11CE0000000000000000093 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A11CE00000000000000000F2 /* GooglePhotos.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
@@ -235,6 +242,7 @@
 		};
 		A11CE0000000000000000094 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A11CE00000000000000000F2 /* GooglePhotos.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
@@ -302,6 +310,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/AppCore;
 		};
+		A11CE00000000000000000C7 /* XCLocalSwiftPackageReference "Packages/GooglePhotosKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/GooglePhotosKit;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -335,6 +347,10 @@
 		A11CE00000000000000000D6 /* AppCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AppCore;
+		};
+		A11CE00000000000000000D7 /* GooglePhotosKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GooglePhotosKit;
 		};
 		A11CE00000000000000000D5 /* Sparkle */ = {
 			isa = XCSwiftPackageProductDependency;
