@@ -130,8 +130,15 @@ v0.3.0 以降は**アプリ内自動更新**（Sparkle）対応。新しいリ�
 
 ## 開発
 
+Xcode 26 以降と macOS 15 以降が必要です。リポジトリをクローンしたら
+`F.xcodeproj` を開き、scheme `F` を選んでビルド・実行します。
+ローカル開発に環境変数やシークレットは不要です。
+
 ```
-# パッケージのテスト
+# パッケージ単体のテスト
+swift test --package-path Packages/<pkg>
+
+# 全パッケージのテスト
 for pkg in DNGKit DecodeKit CacheKit XMPKit AppCore; do
   swift test --package-path Packages/$pkg
 done
@@ -140,8 +147,9 @@ done
 xcodebuild -project F.xcodeproj -scheme F -configuration Release build
 ```
 
+`samples/` に実機DNGを置くと該当テストが走ります（任意。git管理外のため
+`.gitignore` 済み）。無い環境では該当テストは自動スキップされます。
+
 アーキテクチャ: `FApp → AppCore → XMPKit`、`FApp → DecodeKit → DNGKit`、
 `FApp → CacheKit`（一方向依存）。
 詳細は `docs/dng-analysis.md`（DNG実態調査）と `docs/performance.md`（性能計測）を参照。
-
-実機DNGフィクスチャ（`samples/`、git管理外）が無い環境では該当テストは自動スキップされます。
